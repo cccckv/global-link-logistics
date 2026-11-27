@@ -22,6 +22,7 @@ import { originWarehouseV2Routes } from './modules/v2/origin-warehouse/origin-wa
 import { uploadV2Routes } from './modules/v2/upload/upload.routes';
 import { importV2Routes } from './modules/v2/import/import.routes';
 import { authenticate } from './lib/jwt';
+import { oceanTrackingRoutes } from './modules/ocean-tracking/routes';
 
 type SocketLike = {
   id: string;
@@ -96,6 +97,7 @@ async function start() {
     await fastify.register(paymentRoutes, { prefix: '/api/payments' });
     await fastify.register(userRoutes, { prefix: '/api/users' });
     await fastify.register(vesselRoutes, { prefix: '/api/vessel' });
+    await fastify.register(oceanTrackingRoutes);
 
     // V2 Refactored Logistics Routes
     await fastify.register(customerV2Routes, { prefix: '/api/v2/customers' });

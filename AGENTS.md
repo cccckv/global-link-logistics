@@ -1,5 +1,20 @@
 # Global Link Logistics - Agent Guidelines
 
+## 项目导航
+
+客户门户与内部工作台共用 `frontend/customer/`（React、TypeScript、Vite）；API 位于 `backend/`（Fastify、TypeScript、Prisma、PostgreSQL）。当前没有 README 旧规划中的独立 `frontend/admin` 应用。
+
+| 任务 | 入口 |
+| --- | --- |
+| 后端模块、接口和测试 | [后端指南](backend/AGENTS.md)；启动入口 `backend/src/app.ts` |
+| 路由、页面和 API 客户端 | [前端指南](frontend/customer/AGENTS.md)；路由入口 `frontend/customer/src/App.tsx` |
+| 业务规范 | [知识库索引](docs/knowledge/AGENTS.md)；总览 `docs/knowledge/00_OVERVIEW.md` |
+| 容器部署 | `docker-compose.yml`、`docker-compose.prod.yml`、`nginx/` |
+
+从仓库根目录分别运行 `npm run dev:backend` 和 `npm run dev:frontend`。默认端口分别为 3000、5173。Windows 的 `start-dev.bat` 会另起嵌入式 PostgreSQL，仅用于数据库还未运行时启动整套环境。
+
+构建分别执行 `npm --prefix backend run build` 和 `npm --prefix frontend/customer run build`；前端 lint 使用 `npm --prefix frontend/customer run lint`。配置参考对应目录的 `.env.example`，不要把真实凭据写入文档或日志。
+
 ## 核心行为与交互准则 (Behavioral Guidelines)
 
 ### 1. 严格遵守讨论与提问模式 (Discussion & Q&A Mode)

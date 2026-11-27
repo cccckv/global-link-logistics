@@ -1,5 +1,5 @@
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { Package, LogOut, User, Menu, X, Search, Zap, Users, List, Ship, Building2, Warehouse, RefreshCw, DollarSign } from 'lucide-react';
+import { Package, LogOut, User, Menu, X, Search, Zap, Users, List, Ship, Building2, Warehouse, RefreshCw, DollarSign, ClipboardList } from 'lucide-react';
 
 import { useEffect, useState } from 'react';
 
@@ -90,7 +90,7 @@ export default function Sidebar() {
     <>
       <button
         onClick={() => setMobileOpen(!mobileOpen)}
-        className="lg:hidden fixed top-4 left-4 z-50 p-3 bg-primary-dark text-white rounded-lg shadow-lg hover:bg-primary transition"
+        className={`lg:hidden ${mobileOpen ? 'fixed' : 'absolute'} top-4 left-4 z-50 p-3 bg-primary-dark text-white rounded-lg shadow-lg hover:bg-primary transition`}
       >
         <Menu className="w-6 h-6" />
       </button>
@@ -137,6 +137,7 @@ export default function Sidebar() {
                 客户自助查单中心
               </div>
               <NavItem to="/customer/waybills" icon={Package} label="我的运单" />
+              <NavItem to="/customer/container-tracking" icon={Package} label="货柜位置查询" />
               <NavItem to="/external-tracking" icon={Search} label="外部轨迹查询" />
               <NavItem to="/vessel-position" icon={Ship} label="船舶船讯查询" />
             </>
@@ -148,6 +149,7 @@ export default function Sidebar() {
               <NavItem to="/v2/inbound" icon={Zap} label="入库拼箱工作台" />
               <NavItem to="/v2/waybills" icon={List} label="运单全景调度" />
               <NavItem to="/v2/containers" icon={Ship} label="集装箱整柜跟踪" />
+              <NavItem to="/v2/containers/ocean-tracking" icon={ClipboardList} label="海运运单" />
               <NavItem to="/v2/container-return" icon={RefreshCw} label="空箱还柜管理" />
               <NavItem to="/v2/customers" icon={Users} label="客户档案与唛头" />
               <NavItem to="/v2/channels" icon={Building2} label="渠道与服务商" />

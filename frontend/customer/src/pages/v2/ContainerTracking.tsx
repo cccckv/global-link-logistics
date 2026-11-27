@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   Container,
@@ -476,13 +476,18 @@ export default function ContainerTracking() {
           </p>
         </div>
 
-        <button
-          onClick={handleOpenCreateModal}
-          className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-md shadow-indigo-600/20 flex items-center gap-1.5 transition-all self-start md:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          新建集装箱 (货柜)
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link to="/v2/containers/ocean-tracking" className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50">
+            <Anchor className="size-4" aria-hidden="true" /> 海运跟踪
+          </Link>
+          <button
+            onClick={handleOpenCreateModal}
+            className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-md shadow-indigo-600/20 flex items-center gap-1.5 transition-all self-start md:self-auto"
+          >
+            <Plus className="w-4 h-4" />
+            新建集装箱 (货柜)
+          </button>
+        </div>
       </div>
 
       {/* Search & Filter Toolbar */}
@@ -799,6 +804,12 @@ export default function ContainerTracking() {
                       <Trash2 className="w-4 h-4" />
                     </button>
 
+                    <Link
+                      to={`/v2/containers/ocean-tracking?${new URLSearchParams({ containerId: container.id, containerNo: container.containerNo, blNumber: container.blNumber ?? '', carrier: container.carrier ?? '', vesselVoyage: container.vesselVoyage ?? '', originPort: container.originPort ?? '', destinationPort: container.destinationPort ?? '' })}`}
+                      className="rounded-lg px-2 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+                    >
+                      海运跟踪
+                    </Link>
                     <button
                       onClick={() => setExpandedId(isExpanded ? null : container.id)}
                       className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition-colors"

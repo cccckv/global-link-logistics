@@ -612,6 +612,37 @@ enum AttachmentType {
   OTHER
 }
 
+model OceanTrackingSubscription {
+  id             String    @id @default(uuid())
+  shipmentKey    String    @unique
+  containerId    String?
+  type           String
+  number         String
+  carrier        String
+  specified      String?
+  billId         String?   @unique
+  state          String    @default("PENDING")
+  detail         Json?
+  sourceUpdated  String?
+  position       Json?
+  positionTime   String?
+  positionChecked DateTime?
+  reconcileAfter DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([containerId])
+}
+
+model OceanTrackingNotice {
+  key        String   @id
+  billId     String
+  receivedAt DateTime @default(now())
+  appliedAt  DateTime?
+
+  @@index([billId])
+}
+
 model ContainerMaster {
   id                 String          @id @default(uuid())
   containerNo        String          @unique // 集装箱柜号 (如 MILU6019768 / 广62柜)

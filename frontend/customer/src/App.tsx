@@ -18,10 +18,12 @@ import InboundWorkbench from './pages/v2/InboundWorkbench';
 import WaybillManagement from './pages/v2/WaybillManagement';
 import WaybillDetailView from './pages/v2/WaybillDetailView';
 import ContainerTracking from './pages/v2/ContainerTracking';
+import OceanTracking from './pages/v2/OceanTracking';
 import ContainerReturnManagement from './pages/v2/ContainerReturnManagement';
 import CustomerManagement from './pages/v2/CustomerManagement';
 import ChannelManagement from './pages/v2/ChannelManagement';
 import OriginWarehouseManagement from './pages/v2/OriginWarehouseManagement';
+import CustomerContainerLookup from './pages/customer/CustomerContainerLookup';
 import CustomerWaybillList from './pages/customer/CustomerWaybillList';
 import CustomerWaybillDetail from './pages/customer/CustomerWaybillDetail';
 import FinanceWorkbench from './pages/v2/FinanceWorkbench';
@@ -56,6 +58,10 @@ export default function App() {
               </ProtectedRoute>
             }
           />
+
+          <Route path="/customer/container-tracking" element={
+            <ProtectedRoute><CustomerContainerLookup /></ProtectedRoute>
+          } />
 
           {/* 公共辅助工具 */}
           <Route
@@ -124,6 +130,16 @@ export default function App() {
               <ProtectedRoute>
                 <InternalRoute>
                   <ContainerTracking />
+                </InternalRoute>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/v2/containers/ocean-tracking"
+            element={
+              <ProtectedRoute>
+                <InternalRoute>
+                  <OceanTracking />
                 </InternalRoute>
               </ProtectedRoute>
             }

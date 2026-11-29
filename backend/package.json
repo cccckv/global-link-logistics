@@ -19,7 +19,6 @@
   "author": "",
   "license": "UNLICENSED",
   "dependencies": {
-    "@embedded-postgres/windows-x64": "^18.1.0-beta.15",
     "@fastify/cors": "^8.5.0",
     "@fastify/jwt": "^7.2.4",
     "@fastify/multipart": "^8.3.1",

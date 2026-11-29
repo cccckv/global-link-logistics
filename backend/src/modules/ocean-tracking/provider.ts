@@ -246,6 +246,7 @@ export class OceanTrackingProvider {
     if (data.id !== billId) throw new OceanProviderError('unavailable');
     return {
       billId, updated: validTime(data.dataUpdateTime), vessel: text(data.vesselName), voyage: text(data.voyage),
+      originPort: text(data.pol), destinationPort: text(data.pod),
       eta: validTime(data.eta), ata: validTime(data.ata),
       containers: rows(data.ctnrInfos).flatMap((raw) => {
         const container = record(raw);

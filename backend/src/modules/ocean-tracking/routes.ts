@@ -162,20 +162,10 @@ export async function oceanTrackingRoutes(app: FastifyInstance, options: { servi
     } finally { running = false; }
   }, 60_000);
   timer?.unref();
-  let initialDetails: Promise<void> | undefined;
-  const initialTimer = options.runWorker === false ? undefined : setInterval(() => {
-    if (initialDetails) return;
-    initialDetails = service.processInitialDetails().catch(() => { // no-excuse-ok: catch -- background boundary, rows remain eligible for retry
-      app.log.error('Ocean initial detail synchronization failed');
-    }).finally(() => { initialDetails = undefined; });
-  }, 15_000);
-  initialTimer?.unref();
   app.addHook('onClose', async () => {
     if (carrierTimer) clearInterval(carrierTimer);
     await refreshing;
     if (timer) clearInterval(timer);
-    if (initialTimer) clearInterval(initialTimer);
-    await initialDetails;
     await db?.$disconnect();
   });
 }

@@ -118,6 +118,8 @@ type OceanTrackingContainer = {
 };
 
 type OceanTrackingDetail = {
+  readonly originPort: string | null;
+  readonly destinationPort: string | null;
   readonly vessel: string | null;
   readonly voyage: string | null;
   readonly containers: readonly OceanTrackingContainer[];
@@ -258,6 +260,7 @@ function trackingDetail(value: unknown): OceanTrackingDetail | null {
   if (value === null) return null;
   const detail = object(value);
   return {
+    originPort: text(detail.originPort), destinationPort: text(detail.destinationPort),
     vessel: text(detail.vessel), voyage: text(detail.voyage),
     containers: array(detail.containers).map(value => {
       const container = object(value);

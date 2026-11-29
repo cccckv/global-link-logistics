@@ -11,6 +11,7 @@ export class OceanTrackingError extends Error {
 }
 
 export type OceanClient = Pick<OceanTrackingProvider, 'subscribe' | 'subscribeBatch' | 'listCarriers' | 'detail' | 'position'>;
+export type ConfirmedSubscriptionHandler = (id: string) => Promise<void>;
 
 type Fields = Omit<SubscriptionInput, 'localKey'>;
 type ImportRow = { readonly rowNumber: number } & ({ readonly fields: Fields } | { readonly message: string });
@@ -225,7 +226,17 @@ const queue = new SubscriptionQueue();
 const transactionOptions = { isolationLevel: 'ReadCommitted' } as const;
 
 export class OceanSubscriptionWriter {
-  constructor(private readonly db: PrismaClient, private readonly provider: OceanClient) {}
+  constructor(private readonly db: PrismaClient, private readonly provider: OceanClient,
+    private readonly onConfirmed?: ConfirmedSubscriptionHandler) {}
+
+  private async syncConfirmed(row: OceanTrackingSubscription) {
+    if (row.state !== 'ACTIVE' || !row.billId || !this.onConfirmed) return;
+    try {
+      await this.onConfirmed(row.id);
+    } catch {
+      // A detail-read failure must not turn a confirmed subscription into a failed creation.
+    }
+  }
 
   async billCandidates(containerId: string) {
     const container = await this.db.containerMaster.findUnique({ where: { id: containerId } });
@@ -306,7 +317,9 @@ export class OceanSubscriptionWriter {
         if (!(error instanceof OceanProviderError)) throw error;
         return failed;
       }
-      return this.resolveSingle(await this.finish(row.id, result));
+      const finished = await this.finish(row.id, result);
+      await this.syncConfirmed(finished);
+      return this.resolveSingle(finished);
     }, async () => {
       const exact = await replay(this.db);
       if (exact) return this.resolveSingle(exact);
@@ -375,6 +388,7 @@ export class OceanSubscriptionWriter {
       const byKey = new Map(results.map(result => [result.localKey, result]));
       for (const [key, { localKey }] of claimed) {
         const row = await this.finish(localKey, byKey.get(localKey) ?? { localKey, kind: 'unknown' });
+        await this.syncConfirmed(row);
         matches.attempts.set(row.shipmentKey, row);
         if (row.state !== 'REJECTED') matches.reusableByIdentity.set(key, row);
       }

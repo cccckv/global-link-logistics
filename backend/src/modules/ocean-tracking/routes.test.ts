@@ -37,7 +37,7 @@ test('routes enforce roles, durable idempotency and untrusted callback isolation
       }
       return { localKey: input.localKey, kind: 'success', billId };
     },
-    async detail() { reads++; return { billId, updated, vessel: 'SHIP', voyage: 'V1', eta: null, ata: null, containers: [
+    async detail() { reads++; return { billId, updated, vessel: 'SHIP', voyage: 'V1', originPort: null, destinationPort: null, eta: null, ata: null, containers: [
       { number: 'BOX-A', events: [{ id: 'e1', code: 'LOAD', time: updated, timeKind: 'actual', updated, label: 'Loaded', location: 'PORT', vessel: 'SHIP', voyage: 'V1' }] },
       { number: 'BOX-B', events: [] },
     ] }; },
@@ -286,7 +286,7 @@ function subscriptionRow(rowNumber: number, number: string) {
   return { rowNumber, type: 'BL', number, carrier: 'TEST' };
 }
 
-test('initial detail worker fills imported and historical orders, deduplicates reads and retries empty or failed results', async () => {
+test('new subscriptions read details immediately while historical subscriptions wait for notices', async () => {
   await withBatchRoutes(async ({ db, app, key, service, calls, headers, upstream }) => {
     const oldBillId = `old-${key}`;
     const updated = '2026-11-26 12:00:00';
@@ -298,7 +298,7 @@ test('initial detail worker fills imported and historical orders, deduplicates r
       shipmentKey: `unconfirmed-${key}`, number: `UNCONFIRMED-${key}`, type: 'BL', carrier: 'TEST', state: 'ACTIVE',
     } });
     const reads: string[] = [];
-    const snapshot = (billId: string) => ({ billId, updated, vessel: 'QA SHIP', voyage: 'Q1', eta: null, ata: null, containers: [{
+    const snapshot = (billId: string) => ({ billId, updated, vessel: 'QA SHIP', voyage: 'Q1', originPort: 'XIAMEN', destinationPort: 'MANILA NORTH HARBOUR', eta: null, ata: null, containers: [{
       number: 'MSCU1234567', events: [{ code: 'DLPT', label: 'Departed', time: updated, timeKind: 'actual',
         id: null, updated, location: 'QA PORT', vessel: 'QA SHIP', voyage: 'Q1' }],
     }] });
@@ -312,30 +312,20 @@ test('initial detail worker fills imported and historical orders, deduplicates r
       headers: headers('ADMIN'), payload: { rows: [subscriptionRow(1, number)] },
     }));
     assert.ok(imported?.id);
-    assert.equal(reads.length, 0);
+    assert.equal(reads.length, 1);
     const fresh = await service.get(imported.id);
     assert.ok(fresh.billId);
     assert.equal(fresh.detail, null);
-    await Promise.all([service.processInitialDetails(), service.processInitialDetails(), service.reconcile(fresh.id)]);
-    assert.deepEqual([...reads].sort(), [fresh.billId, oldBillId].sort());
-    assert.equal((await service.get(fresh.id)).detail, null);
-    await service.processInitialDetails();
-    assert.equal(reads.length, 2);
-
-    await db.oceanTrackingSubscription.updateMany({ where: { id: { in: [legacy.id, fresh.id] } },
-      data: { reconcileAfter: new Date(Date.now() - 5 * 60_000) },
-    });
+    assert.deepEqual(reads, [fresh.billId]);
     upstream.detail = async billId => { reads.push(billId); return snapshot(billId); };
-    await service.processInitialDetails();
+    await service.receive([{ id: oldBillId }]);
+    await service.processNotices();
+    assert.deepEqual(reads, [fresh.billId, oldBillId]);
     assert.deepEqual((await service.get(legacy.id)).detail, { ...snapshot(oldBillId), importDuplicate: true });
-    assert.deepEqual((await service.get(fresh.id)).detail, snapshot(fresh.billId));
-    await db.oceanTrackingSubscription.updateMany({ where: { id: { in: [legacy.id, fresh.id] } },
-      data: { reconcileAfter: null },
-    });
-    await service.processInitialDetails();
-    assert.equal(reads.length, 4);
+    assert.equal((await service.get(fresh.id)).detail, null);
     upstream.detail = async billId => ({ ...snapshot(billId), updated: '2026-11-26 13:00:00', containers: [] });
-    assert.deepEqual((await service.reconcile(fresh.id)).detail, snapshot(fresh.billId));
+    await db.oceanTrackingSubscription.update({ where: { id: fresh.id }, data: { reconcileAfter: new Date(Date.now() - 2 * 60_000) } });
+    assert.equal((await service.reconcile(fresh.id)).detail, null);
     assert.equal(calls.length, 1);
   });
 });

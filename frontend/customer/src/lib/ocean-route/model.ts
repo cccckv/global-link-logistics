@@ -13,7 +13,19 @@ export type OceanRouteContext = {
 
 export type OceanRouteInput = {
   readonly routeContext?: OceanRouteContext | null;
-  readonly record?: { readonly containerId?: string | null } | null;
+  readonly record?: {
+    readonly containerId?: string | null;
+    readonly detail?: {
+      readonly containers?: readonly {
+        readonly number: string;
+        readonly events: readonly { readonly code?: string | null; readonly location?: string | null; readonly time?: string | null }[];
+        readonly originPort?: string | null;
+        readonly destinationPort?: string | null;
+      }[];
+      readonly originPort?: string | null;
+      readonly destinationPort?: string | null;
+    } | null;
+  } | null;
   readonly selectedContainerNumber?: string | null;
 };
 
@@ -39,6 +51,19 @@ function containerNumber(value: unknown): string {
   return typeof value === 'string' ? value.trim().toUpperCase() : '';
 }
 
+function subscriptionPorts(record: OceanRouteInput['record']): {
+  readonly origin: string | null;
+  readonly destination: string | null;
+} {
+  return { origin: record?.detail?.originPort ?? null, destination: record?.detail?.destinationPort ?? null };
+}
+
+function resolvePreferredPort(primary: string | null, fallback: string | null | undefined) {
+  const preferred = resolvePort(primary);
+  if (preferred.kind === 'verified') return preferred;
+  return resolvePort(fallback);
+}
+
 export function phaseForStatus(value: unknown): OceanPhase {
   switch (value) {
     case 'LOADING': return 'origin';
@@ -56,8 +81,9 @@ export function buildOceanRouteModel({ routeContext, record, selectedContainerNu
   const context = routeContext && typeof routeContext.id === 'string' && routeContext.id.trim() &&
     routeContext.id === record?.containerId && selected && selected === containerNumber(routeContext.number)
     ? routeContext : null;
-  const start = resolvePort(context?.originPort);
-  const end = resolvePort(context?.destinationPort);
+  const returned = subscriptionPorts(record);
+  const start = resolvePreferredPort(returned.origin, context?.originPort);
+  const end = resolvePreferredPort(returned.destination, context?.destinationPort);
   const origin = start.kind === 'verified' ? start.port : null;
   const destination = end.kind === 'verified' ? end.port : null;
   const geometry = buildRouteGeometry(origin?.coordinates, destination?.coordinates);

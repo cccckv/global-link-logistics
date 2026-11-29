@@ -19,7 +19,6 @@ const missingDetail: Prisma.OceanTrackingSubscriptionWhereInput = { OR: [
 const activeUpstream: Prisma.OceanTrackingSubscriptionWhereInput = { state: 'ACTIVE', billId: { not: null, notIn: [''] } };
 const reconcileCooldownMs = 60_000;
 const initialDetailRetryMs = 5 * 60_000;
-const initialDetailBatchSize = 5;
 
 type OceanTrackingNoticeInput = {
   readonly id: string;
@@ -56,11 +55,32 @@ async function syncOfficialArrivalDates(db: PrismaClient, subscription: { type: 
   }
 }
 
+async function syncOfficialPorts(db: PrismaClient, subscription: { type: string; number: string }, detail: Awaited<ReturnType<OceanClient['detail']>>) {
+  const bill = normalizeOceanIdentifier(subscription.number);
+  if (normalizeOceanIdentifier(subscription.type) !== 'BL' || !bill || (!detail.originPort && !detail.destinationPort)) return;
+  const officialNumbers = new Set(detail.containers.map(({ number }) => normalizeOceanIdentifier(number)));
+  if (!officialNumbers.size) return;
+  const matched = await db.$queryRaw<{ id: string; containerNo: string; blNumber: string }[]>`
+    SELECT "id", "containerNo", "blNumber" FROM "ContainerMaster"
+    WHERE ${foldOceanIdentifier(Prisma.sql`"blNumber"`)} = ${bill}
+      AND ${foldOceanIdentifier(Prisma.sql`"containerNo"`)} IN (${Prisma.join([...officialNumbers])})`;
+  for (const container of matched) {
+    if (!officialNumbers.has(normalizeOceanIdentifier(container.containerNo))) continue;
+    await db.containerMaster.updateMany({
+      where: { id: container.id, containerNo: container.containerNo, blNumber: container.blNumber },
+      data: {
+        ...(detail.originPort ? { originPort: detail.originPort } : {}),
+        ...(detail.destinationPort ? { destinationPort: detail.destinationPort } : {}),
+      },
+    });
+  }
+}
+
 export class OceanTrackingService {
   readonly subscriptions: OceanSubscriptionWriter;
 
   constructor(readonly db: PrismaClient, private readonly provider: OceanClient) {
-    this.subscriptions = new OceanSubscriptionWriter(db, provider);
+    this.subscriptions = new OceanSubscriptionWriter(db, provider, id => this.reconcile(id, true).then(() => undefined));
   }
 
   listCarriers() { return this.provider.listCarriers(); }
@@ -128,25 +148,14 @@ export class OceanTrackingService {
       });
       snapshotAccepted = saved.count === 1;
     }
-    if (snapshotAccepted) await syncOfficialArrivalDates(this.db, row, detail);
+    if (snapshotAccepted) {
+      await syncOfficialArrivalDates(this.db, row, detail);
+      await syncOfficialPorts(this.db, row, detail);
+    }
     await this.db.oceanTrackingNotice.updateMany({
       where: { billId: row.billId, receivedAt: { lte: now }, appliedAt: null }, data: { appliedAt: new Date() },
     });
     return this.get(id);
-  }
-
-  async processInitialDetails() {
-    const rows = await this.db.oceanTrackingSubscription.findMany({
-      where: { AND: [activeUpstream, missingDetail, reconcileDue(new Date(), true)] },
-      select: { id: true }, take: initialDetailBatchSize,
-      orderBy: [{ reconcileAfter: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }, { id: 'asc' }],
-    });
-    for (const row of rows) {
-      try { await this.reconcile(row.id, true); } catch (error) {
-        if (error instanceof OceanProviderError || (error instanceof OceanTrackingError && [404, 409].includes(error.statusCode))) continue;
-        throw error;
-      }
-    }
   }
 
   async position(id: string) {
@@ -204,4 +213,3 @@ export class OceanTrackingService {
     }
   }
 }
-

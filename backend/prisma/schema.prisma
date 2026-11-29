@@ -739,8 +739,8 @@ model ContainerTransportVersion {
 
   @@unique([containerId, version])
   @@unique([id, containerId])
-  @@unique([id, carrierCode, billOfLading, actualContainerNo])
-  @@unique([carrierCode, billOfLading, actualContainerNo])
+  @@unique([id, carrierCode, billOfLading, actualContainerNo], map: "ContainerTransportVersion_id_carrierCode_billOfLading_actualCon")
+  @@unique([carrierCode, billOfLading, actualContainerNo], map: "ContainerTransportVersion_carrierCode_billOfLading_actualContai")
   @@index([actualContainerNo])
 }
 
@@ -758,11 +758,11 @@ model ContainerAutoSubscriptionClaim {
   createdAt             DateTime                   @default(now())
   updatedAt             DateTime                   @updatedAt
 
-  transportVersion      ContainerTransportVersion @relation(fields: [transportVersionId, carrierCode, billOfLading, actualContainerNo], references: [id, carrierCode, billOfLading, actualContainerNo], onDelete: Restrict)
+  transportVersion      ContainerTransportVersion @relation(fields: [transportVersionId, carrierCode, billOfLading, actualContainerNo], references: [id, carrierCode, billOfLading, actualContainerNo], onDelete: Restrict, onUpdate: Restrict, map: "auto_claim_transport_identity_fk")
   subscription          OceanTrackingSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
 
-  @@unique([carrierCode, billOfLading, actualContainerNo])
-  @@unique([transportVersionId, carrierCode, billOfLading, actualContainerNo])
+  @@unique([carrierCode, billOfLading, actualContainerNo], map: "ContainerAutoSubscriptionClaim_carrierCode_billOfLading_actualC")
+  @@unique([transportVersionId, carrierCode, billOfLading, actualContainerNo], map: "ContainerAutoSubscriptionClaim_transportVersionId_carrierCode_b")
   @@index([state, createdAt])
   @@index([subscriptionId])
 }
@@ -877,4 +877,3 @@ model OriginWarehouse {
 
   @@index([isActive])
 }
-

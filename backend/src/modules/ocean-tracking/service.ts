@@ -36,20 +36,22 @@ function reconcileDue(now: Date, initialOnly: boolean): Prisma.OceanTrackingSubs
   return { OR: [{ reconcileAfter: null }, { reconcileAfter: { lte: cutoff } }] };
 }
 
-async function syncOfficialArrivalDates(db: PrismaClient, detail: Awaited<ReturnType<OceanClient['detail']>>) {
-  if (!detail.eta && !detail.ata) return;
+async function syncOfficialArrivalDates(db: PrismaClient, subscription: { type: string; number: string }, detail: Awaited<ReturnType<OceanClient['detail']>>) {
+  const bill = normalizeOceanIdentifier(subscription.number);
+  if (normalizeOceanIdentifier(subscription.type) !== 'BL' || !bill || (!detail.eta && !detail.ata)) return;
   const officialNumbers = new Set(detail.containers.map(({ number }) => normalizeOceanIdentifier(number)));
   if (!officialNumbers.size) return;
-  const matched = await db.$queryRaw<{ id: string; containerNo: string }[]>`
-    SELECT "id", "containerNo" FROM "ContainerMaster"
-    WHERE ${foldOceanIdentifier(Prisma.sql`"containerNo"`)} IN (${Prisma.join([...officialNumbers])})`;
+  const matched = await db.$queryRaw<{ id: string; containerNo: string; blNumber: string }[]>`
+    SELECT "id", "containerNo", "blNumber" FROM "ContainerMaster"
+    WHERE ${foldOceanIdentifier(Prisma.sql`"blNumber"`)} = ${bill}
+      AND ${foldOceanIdentifier(Prisma.sql`"containerNo"`)} IN (${Prisma.join([...officialNumbers])})`;
   const data: Prisma.ContainerMasterUpdateManyMutationInput = {
     ...(detail.eta ? { eta: new Date(`${detail.eta.replace(' ', 'T')}Z`) } : {}),
     ...(detail.ata ? { actualArrivalDate: new Date(`${detail.ata.replace(' ', 'T')}Z`) } : {}),
   };
   for (const container of matched) {
     if (officialNumbers.has(normalizeOceanIdentifier(container.containerNo))) {
-      await db.containerMaster.updateMany({ where: { id: container.id }, data });
+      await db.containerMaster.updateMany({ where: { id: container.id, containerNo: container.containerNo, blNumber: container.blNumber }, data });
     }
   }
 }
@@ -126,7 +128,7 @@ export class OceanTrackingService {
       });
       snapshotAccepted = saved.count === 1;
     }
-    if (snapshotAccepted) await syncOfficialArrivalDates(this.db, detail);
+    if (snapshotAccepted) await syncOfficialArrivalDates(this.db, row, detail);
     await this.db.oceanTrackingNotice.updateMany({
       where: { billId: row.billId, receivedAt: { lte: now }, appliedAt: null }, data: { appliedAt: new Date() },
     });
@@ -202,5 +204,4 @@ export class OceanTrackingService {
     }
   }
 }
-
 

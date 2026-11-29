@@ -37,7 +37,7 @@ test('routes enforce roles, durable idempotency and untrusted callback isolation
       }
       return { localKey: input.localKey, kind: 'success', billId };
     },
-    async detail() { reads++; return { billId, updated, vessel: 'SHIP', voyage: 'V1', containers: [
+    async detail() { reads++; return { billId, updated, vessel: 'SHIP', voyage: 'V1', eta: null, ata: null, containers: [
       { number: 'BOX-A', events: [{ id: 'e1', code: 'LOAD', time: updated, timeKind: 'actual', updated, label: 'Loaded', location: 'PORT', vessel: 'SHIP', voyage: 'V1' }] },
       { number: 'BOX-B', events: [] },
     ] }; },
@@ -125,8 +125,8 @@ test('customers only receive their own sea containers and their latest actual lo
   assert.match(new URL(url).searchParams.get('schema') ?? '', /qa|test/);
   const db = new PrismaClient({ datasourceUrl: url });
   const key = randomUUID();
-  const bill = `BL-${key}`;
-  const own = `OWN-${key}`;
+  const bill = `BL-${key.toUpperCase()}`;
+  const own = `OWN-${key.toUpperCase()}`;
   const other = `OTHER-${key}`;
   const mark = `MARK-${key}`;
   const userId = randomUUID();
@@ -139,8 +139,8 @@ test('customers only receive their own sea containers and their latest actual lo
     service: new OceanTrackingService(db, { listCarriers: offline, subscribeBatch: offline, subscribe: offline, detail: offline, position: offline }),
     runWorker: false,
   });
-  const lookup = (type: string, number: string, user?: { readonly userId: string; readonly userRole: string }) => app.inject({
-    url: `/api/v2/ocean-tracking/customer/containers?${new URLSearchParams({ type, number })}`,
+  const lookup = (id: string, user?: { readonly userId: string; readonly userRole: string }) => app.inject({
+    url: `/api/v2/ocean-tracking/customer/waybills/${encodeURIComponent(id)}/container`,
     headers: user ? { authorization: `Bearer ${app.jwt.sign(user)}` } : {},
   });
   const customer = { userId, userRole: 'USER' };
@@ -157,37 +157,41 @@ test('customers only receive their own sea containers and their latest actual lo
         } },
       } });
     }
-    await db.oceanTrackingSubscription.create({ data: {
-      shipmentKey: key, type: 'BL', number: bill, carrier: 'INTERNAL', state: 'ACTIVE',
+    const subscription = await db.oceanTrackingSubscription.create({ data: {
+      shipmentKey: key, billId: key, type: 'BL', number: bill, carrier: 'INTERNAL', state: 'ACTIVE',
       detail: { internal: 'secret', containers: [
         { number: own, events: [{ ...actual, time: '2026-11-24 10:00:00', location: '预计地点', timeKind: 'estimated' }, actual] },
-        { number: other, events: [actual] },
+        { number: other, events: [{ ...actual, time: '2026-11-25 12:00:00', location: '其他客户地点' }] },
       ] },
     } });
-    assert.equal((await lookup('BL', bill)).statusCode, 401);
-    assert.equal((await lookup('BL', bill, { ...customer, userRole: 'ADMIN' })).statusCode, 403);
-    assert.equal((await lookup('BK', bill, customer)).statusCode, 400);
-    for (const [type, number, user] of [
-      ['BL', bill, { userId: unboundId, userRole: 'USER' }],
-      ['BL', bill.slice(0, -1), customer],
-      ['CN', other, customer],
-    ] as const) {
-      const response = await lookup(type, number, user);
-      assert.equal(response.statusCode, 200);
-      assert.deepEqual(response.json(), { data: [] });
+    const mine = await db.waybill.findUniqueOrThrow({ where: { waybillNo: own } });
+    const theirs = await db.waybill.findUniqueOrThrow({ where: { waybillNo: other } });
+    assert.ok(mine.containerId);
+    assert.equal((await lookup(mine.id)).statusCode, 401);
+    assert.equal((await lookup(mine.id, { ...customer, userRole: 'ADMIN' })).statusCode, 403);
+    const missing = await lookup(randomUUID(), customer);
+    assert.equal(missing.statusCode, 404);
+    for (const denied of [await lookup(theirs.id, customer), await lookup(mine.id, { ...customer, userId: unboundId })]) {
+      assert.equal(denied.statusCode, 404);
+      assert.deepEqual(denied.json(), missing.json());
     }
-    for (const [type, number] of [['BL', bill.toLowerCase()], ['CN', own]]) {
-      const response = await lookup(type, number, customer);
-      assert.equal(response.statusCode, 200);
-      assert.equal(response.headers['cache-control'], 'private, no-store');
-      assert.deepEqual(response.json(), { data: [{ containerNo: own, latest: { status: actual.label, location: actual.location, time: actual.time, timeKind: actual.timeKind } }] });
-    }
+    assert.equal((await app.inject({ url: `/api/v2/ocean-tracking/customer/containers?type=BL&number=${bill}`,
+      headers: { authorization: `Bearer ${app.jwt.sign(customer)}` } })).statusCode, 404);
+    assert.deepEqual((await lookup(mine.id, customer)).json(), { data: { containerNo: own, latest: null } });
+    const identity = { actualContainerNo: own, carrierCode: 'INTERNAL', billOfLading: bill };
+    const version = await db.containerTransportVersion.create({ data: { ...identity, containerId: mine.containerId, version: 1, identitySealedAt: new Date() } });
+    await db.waybill.update({ where: { id: mine.id }, data: { containerTransportVersionId: version.id } });
+    const claim = await db.containerAutoSubscriptionClaim.create({ data: { ...identity, transportVersionId: version.id,
+      authorizedSource: 'WAYBILL_BIND', authorizedRole: 'SALES', authorizedById: `qa-sales-${key}` } });
+    await db.containerAutoSubscriptionClaim.update({ where: { id: claim.id }, data: { state: 'SUBMITTING' } });
+    await db.containerAutoSubscriptionClaim.update({ where: { id: claim.id }, data: { state: 'SUBSCRIBED', subscriptionId: subscription.id } });
+    const response = await lookup(mine.id, customer);
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.headers['cache-control'], 'private, no-store');
+    assert.deepEqual(response.json(), { data: { containerNo: own, latest: { status: actual.label, location: actual.location, time: actual.time, timeKind: actual.timeKind } } });
   } finally {
     await app.close();
-    await db.oceanTrackingSubscription.deleteMany({ where: { shipmentKey: key } });
-    await db.waybill.deleteMany({ where: { waybillNo: { in: [own, other] } } });
-    await db.containerMaster.deleteMany({ where: { containerNo: { in: [own, other] } } });
-    await db.user.deleteMany({ where: { id: { in: [userId, unboundId] } } });
+    // Sealed history is immutable; the disposable QA schema owns these fixtures.
     await db.$disconnect();
   }
 });
@@ -259,7 +263,7 @@ test('initial detail worker fills imported and historical orders, deduplicates r
       shipmentKey: `unconfirmed-${key}`, number: `UNCONFIRMED-${key}`, type: 'BL', carrier: 'TEST', state: 'ACTIVE',
     } });
     const reads: string[] = [];
-    const snapshot = (billId: string) => ({ billId, updated, vessel: 'QA SHIP', voyage: 'Q1', containers: [{
+    const snapshot = (billId: string) => ({ billId, updated, vessel: 'QA SHIP', voyage: 'Q1', eta: null, ata: null, containers: [{
       number: 'MSCU1234567', events: [{ code: 'DLPT', label: 'Departed', time: updated, timeKind: 'actual',
         id: null, updated, location: 'QA PORT', vessel: 'QA SHIP', voyage: 'Q1' }],
     }] });
@@ -273,7 +277,7 @@ test('initial detail worker fills imported and historical orders, deduplicates r
       headers: headers('ADMIN'), payload: { rows: [subscriptionRow(1, number)] },
     }));
     assert.ok(imported?.id);
-    assert.deepEqual(reads, []);
+    assert.equal(reads.length, 0);
     const fresh = await service.get(imported.id);
     assert.ok(fresh.billId);
     assert.equal(fresh.detail, null);

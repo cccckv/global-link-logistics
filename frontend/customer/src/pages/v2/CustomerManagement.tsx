@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import { getApiErrorField } from '../../lib/api-error';
+import React, { useState, useEffect, useCallback } from 'react';
 import { toast } from 'sonner';
 import {
   Plus,
@@ -32,6 +33,7 @@ export default function CustomerManagement() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
   const [showImportModal, setShowImportModal] = useState(false);
   const [showLogDrawer, setShowLogDrawer] = useState(false);
 
@@ -70,27 +72,29 @@ export default function CustomerManagement() {
   const [modalAddrIsDefault, setModalAddrIsDefault] = useState(false);
   const [submittingAddress, setSubmittingAddress] = useState(false);
 
-  const loadCustomers = async () => {
+  const loadCustomers = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await customerV2Api.list({ search: search.trim() || undefined });
+      const res = await customerV2Api.list({ search: appliedSearch.trim() || undefined });
       if (res.data.success) {
         setCustomers(res.data.data);
       }
-    } catch (err: any) {
+    } catch {
       toast.error('加载客户档案失败');
     } finally {
       setLoading(false);
     }
-  };
+  }, [appliedSearch]);
 
   useEffect(() => {
-    loadCustomers();
-  }, []);
+    void loadCustomers();
+  }, [loadCustomers]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    loadCustomers();
+    const nextSearch = search.trim();
+    setAppliedSearch(nextSearch);
+    if (nextSearch === appliedSearch) void loadCustomers();
   };
 
   const toggleAddressBook = (customerId: string) => {
@@ -182,8 +186,8 @@ export default function CustomerManagement() {
 
       setShowCustomerModal(false);
       loadCustomers();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '保存客户档案失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '保存客户档案失败');
     }
   };
 
@@ -197,8 +201,8 @@ export default function CustomerManagement() {
       await customerV2Api.delete(id);
       toast.success(`客户档案 [${code}] 已成功删除`);
       loadCustomers();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '删除客户失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '删除客户失败');
     }
   };
 
@@ -268,8 +272,8 @@ export default function CustomerManagement() {
 
       setShowAddressModal(false);
       loadCustomers();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '保存收件人地址失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '保存收件人地址失败');
     } finally {
       setSubmittingAddress(false);
     }
@@ -281,8 +285,8 @@ export default function CustomerManagement() {
       await customerV2Api.setDefaultAddress(customerId, addressId);
       toast.success(`已将【${addrName}】设为该客户的默认收件人`);
       loadCustomers();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '设置默认收件人失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '设置默认收件人失败');
     }
   };
 
@@ -293,8 +297,8 @@ export default function CustomerManagement() {
       await customerV2Api.deleteAddress(customerId, addressId);
       toast.success(`收件人【${addrName}】已删除`);
       loadCustomers();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '删除收件人失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '删除收件人失败');
     }
   };
 

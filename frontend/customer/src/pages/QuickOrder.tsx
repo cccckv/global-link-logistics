@@ -1,8 +1,9 @@
+import { getApiErrorField } from '../lib/api-error';
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Download, Loader2 } from 'lucide-react';
-import { quickOrderApi, contactApi, userApi, uploadApi, type QuickOrderType, type ContactAddress } from '../lib/api';
+import { quickOrderApi, contactApi, userApi, uploadApi, type QuickOrderType, type CreateQuickOrderInput, type ContactAddress } from '../lib/api';
 
 const DESTINATION_PORTS: Record<string, string[]> = {
   vietnam: ['胡志明港', '海防港', '岘港港', '归仁港', '头顿港'],
@@ -303,7 +304,7 @@ export default function QuickOrder() {
 
   const currentData = formDataMap[activeTab];
 
-  const updateFormData = (field: keyof FormData, value: any) => {
+  const updateFormData = <K extends keyof FormData>(field: K, value: FormData[K]) => {
     setFormDataMap(prev => ({
       ...prev,
       [activeTab]: {
@@ -377,7 +378,7 @@ export default function QuickOrder() {
     }
   };
 
-  const updateContainer = (id: number, field: keyof ContainerItem, value: any) => {
+  const updateContainer = <K extends keyof ContainerItem>(id: number, field: K, value: ContainerItem[K]) => {
     const updatedContainers = currentData.containers.map(c =>
       c.id === id ? { ...c, [field]: value } : c
     );
@@ -534,7 +535,7 @@ export default function QuickOrder() {
         }
       }
 
-      const orderData: any = {
+      const orderData: CreateQuickOrderInput = {
         orderType: activeTab as QuickOrderType,
         destination: currentData.destination,
         note: currentData.note || undefined,
@@ -633,9 +634,9 @@ export default function QuickOrder() {
       }));
       
       navigate(`/order/detail/${response.data.orderId}`);
-    } catch (error: any) {
+    } catch (error) {
       console.error('创建订单失败:', error);
-      const errorMessage = error.response?.data?.message || error.response?.data?.error || '创建订单失败，请重试';
+      const errorMessage = getApiErrorField(error, 'message') || getApiErrorField(error, 'error') || '创建订单失败，请重试';
       setSubmitError(errorMessage);
       toast.error(`创建订单失败: ${errorMessage}`);
     } finally {

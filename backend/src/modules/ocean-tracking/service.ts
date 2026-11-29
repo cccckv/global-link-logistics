@@ -4,6 +4,9 @@ import type { PrismaClient } from '@prisma/client';
 import { OceanProviderError } from './provider';
 import { OceanSubscriptionWriter, OceanTrackingError, upstreamDuplicate } from './import-service';
 import type { OceanClient } from './import-service';
+import { listStaffOrders, summarizeStaffContainers } from './staff-orders';
+import type { StaffOrderFilters } from './staff-orders';
+import { foldOceanIdentifier, normalizeOceanIdentifier } from './transport-storage';
 
 export { OceanTrackingError } from './import-service';
 export type { OceanClient } from './import-service';
@@ -18,9 +21,37 @@ const reconcileCooldownMs = 60_000;
 const initialDetailRetryMs = 5 * 60_000;
 const initialDetailBatchSize = 5;
 
+type OceanTrackingNoticeInput = {
+  readonly id: string;
+  readonly payload?: unknown;
+};
+
+function jsonInput(value: unknown): Prisma.InputJsonValue {
+  const serialized = JSON.stringify(value);
+  return JSON.parse(serialized === undefined ? '{}' : serialized) as Prisma.InputJsonValue;
+}
+
 function reconcileDue(now: Date, initialOnly: boolean): Prisma.OceanTrackingSubscriptionWhereInput {
   const cutoff = new Date(now.getTime() - (initialOnly ? initialDetailRetryMs - reconcileCooldownMs : 0));
   return { OR: [{ reconcileAfter: null }, { reconcileAfter: { lte: cutoff } }] };
+}
+
+async function syncOfficialArrivalDates(db: PrismaClient, detail: Awaited<ReturnType<OceanClient['detail']>>) {
+  if (!detail.eta && !detail.ata) return;
+  const officialNumbers = new Set(detail.containers.map(({ number }) => normalizeOceanIdentifier(number)));
+  if (!officialNumbers.size) return;
+  const matched = await db.$queryRaw<{ id: string; containerNo: string }[]>`
+    SELECT "id", "containerNo" FROM "ContainerMaster"
+    WHERE ${foldOceanIdentifier(Prisma.sql`"containerNo"`)} IN (${Prisma.join([...officialNumbers])})`;
+  const data: Prisma.ContainerMasterUpdateManyMutationInput = {
+    ...(detail.eta ? { eta: new Date(`${detail.eta.replace(' ', 'T')}Z`) } : {}),
+    ...(detail.ata ? { actualArrivalDate: new Date(`${detail.ata.replace(' ', 'T')}Z`) } : {}),
+  };
+  for (const container of matched) {
+    if (officialNumbers.has(normalizeOceanIdentifier(container.containerNo))) {
+      await db.containerMaster.updateMany({ where: { id: container.id }, data });
+    }
+  }
 }
 
 export class OceanTrackingService {
@@ -55,27 +86,12 @@ export class OceanTrackingService {
     return Promise.all(rows.map(row => this.subscriptions.resolveSingle(row)));
   }
 
-  async listOrders(filters: { readonly number?: string; readonly containerNo?: string; readonly containerId?: string; readonly page: number }) {
-    const number = filters.number?.trim();
-    const containerNo = filters.containerNo?.trim().toUpperCase();
-    const where: Prisma.OceanTrackingSubscriptionWhereInput = {
-      state: { not: 'DUPLICATE' },
-      containerId: filters.containerId,
-      ...(number ? { number: { contains: number, mode: 'insensitive' } } : {}),
-      ...(containerNo ? { OR: [
-        { type: 'CN', number: { equals: containerNo, mode: 'insensitive' } },
-        { specified: { equals: containerNo, mode: 'insensitive' } },
-        { detail: { path: ['containers'], array_contains: [{ number: containerNo }] } },
-      ] } : {}),
-    };
-    const limit = 20;
-    const [rows, total] = await this.db.$transaction([
-      this.db.oceanTrackingSubscription.findMany({
-        where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: (filters.page - 1) * limit, take: limit,
-      }),
-      this.db.oceanTrackingSubscription.count({ where }),
-    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    return { rows, total, limit };
+  listOrders(filters: StaffOrderFilters) {
+    return listStaffOrders(this.db, filters);
+  }
+
+  summarizeContainers(containerIds: readonly string[]) {
+    return summarizeStaffContainers(this.db, containerIds);
   }
 
   async reconcile(id: string, initialOnly = false) {
@@ -93,20 +109,24 @@ export class OceanTrackingService {
     const detail = await this.provider.detail(row.billId);
     const snapshot = upstreamDuplicate(row) ? { ...detail, importDuplicate: true } : detail;
     // Only authenticated upstream reads can update the snapshot; source ordering prevents regression.
+    let snapshotAccepted = false;
     if (detail.containers.length && detail.updated) {
-      await this.db.oceanTrackingSubscription.updateMany({
+      const saved = await this.db.oceanTrackingSubscription.updateMany({
         where: { id: canonicalId, billId: row.billId, OR: [
           { sourceUpdated: null }, { sourceUpdated: { lt: detail.updated } },
           { AND: [{ sourceUpdated: detail.updated }, missingDetail] },
         ] },
         data: { detail: snapshot, sourceUpdated: detail.updated, state: 'ACTIVE' },
       });
+      snapshotAccepted = saved.count === 1;
     } else if (detail.containers.length) {
-      await this.db.oceanTrackingSubscription.updateMany({
+      const saved = await this.db.oceanTrackingSubscription.updateMany({
         where: { id: canonicalId, billId: row.billId, sourceUpdated: null, AND: [missingDetail] },
         data: { detail: snapshot },
       });
+      snapshotAccepted = saved.count === 1;
     }
+    if (snapshotAccepted) await syncOfficialArrivalDates(this.db, detail);
     await this.db.oceanTrackingNotice.updateMany({
       where: { billId: row.billId, receivedAt: { lte: now }, appliedAt: null }, data: { appliedAt: new Date() },
     });
@@ -148,12 +168,14 @@ export class OceanTrackingService {
     }
   }
 
-  async receive(items: readonly { readonly id: string }[]) {
-    // Persist only an untrusted notification, never callback-supplied business fields.
+  async receive(items: readonly OceanTrackingNoticeInput[]) {
+    // Keep the official callback for audit/replay, but only its bill id can trigger an authenticated detail read.
     await this.db.$transaction(items.map(item => {
       const key = createHash('sha256').update(item.id).digest('hex');
+      const payload = jsonInput(item.payload ?? { id: item.id });
       return this.db.oceanTrackingNotice.upsert({ where: { key },
-        create: { key, billId: item.id }, update: { receivedAt: new Date(), appliedAt: null },
+        create: { key, billId: item.id, payload },
+        update: { billId: item.id, payload, receivedAt: new Date(), appliedAt: null },
       });
     }));
   }

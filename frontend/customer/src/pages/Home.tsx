@@ -1,3 +1,4 @@
+import { getApiErrorField } from '../lib/api-error';
 import { useState } from 'react';
 import { Search, Package, Ship, MapPin, Loader, Navigation } from 'lucide-react';
 import { vesselApi, type VesselPosition } from '../lib/api';
@@ -5,7 +6,7 @@ import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 
-delete (L.Icon.Default.prototype as any)._getIconUrl;
+Reflect.deleteProperty(L.Icon.Default.prototype, '_getIconUrl');
 L.Icon.Default.mergeOptions({
   iconRetinaUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon-2x.png',
   iconUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png',
@@ -42,8 +43,8 @@ export default function Home() {
       } else {
         setError(response.data.message || '未找到该船舶信息');
       }
-    } catch (err: any) {
-      setError(err.response?.data?.message || '查询失败，请稍后重试');
+    } catch (err) {
+      setError(getApiErrorField(err, 'message') || '查询失败，请稍后重试');
     } finally {
       setLoading(false);
     }

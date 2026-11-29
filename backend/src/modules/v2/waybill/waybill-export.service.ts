@@ -1,9 +1,13 @@
 import ExcelJS from 'exceljs';
-import { PrismaClient, ShipmentType, WaybillStatus } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
+import type { Prisma, ShipmentType, WaybillStatus } from '@prisma/client';
+import type { JWTPayload } from '../../../lib/jwt';
+import { withEffectiveWaybillFinancials } from '../finance/effective-financials';
+import { getCustomerWaybillMarks } from './customer-waybill-projection';
 
 const prisma = new PrismaClient();
 
-function buildWaybillWhere(params: any): any {
+function buildWaybillWhere(params: WaybillExportOptions, customer: boolean): Prisma.WaybillWhereInput {
   const {
     orderType,
     status,
@@ -24,8 +28,8 @@ function buildWaybillWhere(params: any): any {
     endDate,
   } = params;
 
-  const where: any = {};
-  const andConditions: any[] = [];
+  const where: Prisma.WaybillWhereInput = {};
+  const andConditions: Prisma.WaybillWhereInput[] = [];
 
   if (orderType) where.orderType = orderType;
 
@@ -54,14 +58,8 @@ function buildWaybillWhere(params: any): any {
     if (containerId) where.containerId = containerId;
   }
 
-  if (params.userMarks && params.userMarks.length > 0) {
-    if (userMark && userMark.trim() && params.userMarks.includes(userMark.trim())) {
-      where.userMark = userMark.trim();
-    } else {
-      where.userMark = { in: params.userMarks };
-    }
-  } else if (userMark && userMark.trim()) {
-    where.userMark = { contains: userMark.trim(), mode: 'insensitive' };
+  if (userMark && userMark.trim()) {
+    where.userMark = customer ? userMark.trim() : { contains: userMark.trim(), mode: 'insensitive' };
   }
 
   if (originWarehouse && originWarehouse.trim()) {
@@ -76,11 +74,11 @@ function buildWaybillWhere(params: any): any {
     where.destinationPort = { contains: destinationPort.trim(), mode: 'insensitive' };
   }
 
-  if (forwarderChannel && forwarderChannel.trim()) {
+  if (!customer && forwarderChannel && forwarderChannel.trim()) {
     where.forwarderChannel = { contains: forwarderChannel.trim(), mode: 'insensitive' };
   }
 
-  if (customsType && customsType.trim()) {
+  if (!customer && customsType && customsType.trim()) {
     where.customsType = { contains: customsType.trim(), mode: 'insensitive' };
   }
 
@@ -90,7 +88,7 @@ function buildWaybillWhere(params: any): any {
     where.containerMaster = {
       OR: [
         { containerNo: { contains: cNo, mode: 'insensitive' } },
-        { blNumber: { contains: cNo, mode: 'insensitive' } },
+        ...(!customer ? [{ blNumber: { contains: cNo, mode: 'insensitive' as const } }] : []),
         { vesselVoyage: { contains: cNo, mode: 'insensitive' } },
       ],
     };
@@ -121,11 +119,11 @@ function buildWaybillWhere(params: any): any {
         { voyageNumber: { contains: s, mode: 'insensitive' } },
         { destinationCountry: { contains: s, mode: 'insensitive' } },
         { destinationPort: { contains: s, mode: 'insensitive' } },
-        { forwarderChannel: { contains: s, mode: 'insensitive' } },
+        ...(!customer ? [{ forwarderChannel: { contains: s, mode: 'insensitive' as const } }] : []),
         { overseasName: { contains: s, mode: 'insensitive' } },
         { overseasPhone: { contains: s, mode: 'insensitive' } },
         { containerMaster: { containerNo: { contains: s, mode: 'insensitive' } } },
-        { containerMaster: { blNumber: { contains: s, mode: 'insensitive' } } },
+        ...(!customer ? [{ containerMaster: { blNumber: { contains: s, mode: 'insensitive' as const } } }] : []),
         {
           items: {
             some: {
@@ -142,9 +140,9 @@ function buildWaybillWhere(params: any): any {
 
   // 业务时间范围筛选
   if (startDate || endDate) {
-    const validDateFields = ['createdAt', 'inboundDate', 'loadingDate', 'sailingDate', 'eta', 'signedDate'];
-    const field = dateType && validDateFields.includes(dateType) ? dateType : 'createdAt';
-    const dateCondition: any = {};
+    const validDateFields = ['createdAt', 'inboundDate', 'loadingDate', 'sailingDate', 'eta', 'signedDate'] as const;
+    const field = validDateFields.find(value => value === dateType) ?? 'createdAt';
+    const dateCondition: { gte?: Date; lte?: Date } = {};
     if (startDate) {
       dateCondition.gte = new Date(startDate);
     }
@@ -182,7 +180,9 @@ export interface WaybillExportOptions {
   dateType?: string;
   startDate?: string;
   endDate?: string;
-  userMarks?: string[];
+  userMark?: string;
+  containerId?: string;
+  containerNo?: string;
 }
 
 interface ColumnDefinition {
@@ -529,36 +529,75 @@ export const EXPORT_COLUMN_REGISTRY: Record<string, ColumnDefinition> = {
   },
 };
 
+const INTERNAL_ROLES = ['ADMIN', 'SALES', 'FINANCE'] as const;
+const CUSTOMER_EXPORT_COLUMNS = new Set([
+  'waybillNo', 'expressNo', 'userMark', 'orderType', 'status', 'createdAt',
+  'airWaybillNo', 'trackingNumber', 'originWarehouse', 'destinationCountry', 'destinationPort',
+  'productName', 'itemIndex', 'quantity', 'dimensions', 'receivableVolume', 'unitWeight', 'totalWeight',
+  'containerNo', 'vesselVoyage', 'inboundDate', 'loadingDate', 'sailingDate', 'eta', 'clearanceDate', 'signedDate',
+  'overseasName', 'overseasPhone', 'overseasCompany', 'overseasAddress', 'receivableAmount', 'isFixedPrice',
+]);
+
+class WaybillExportError extends Error {}
+
 export class WaybillExportService {
   /**
    * 执行运单全量/多维导出为 Excel Buffer
    */
-  async exportWaybillsToExcel(options: WaybillExportOptions): Promise<{ buffer: Buffer; count: number; filename: string }> {
-    let where: any = {};
-
-    if (options.scope === 'selected' && options.ids && options.ids.length > 0) {
-      where.id = { in: options.ids };
-    } else {
-      where = buildWaybillWhere(options);
+  async exportWaybillsToExcel(
+    options: WaybillExportOptions,
+    actor: Pick<JWTPayload, 'userId' | 'userRole'>,
+  ): Promise<{ buffer: Buffer; count: number; filename: string }> {
+    const customer = actor?.userRole === 'USER';
+    if (!customer && !INTERNAL_ROLES.some(role => role === actor?.userRole)) {
+      throw new WaybillExportError('权限不足：无法导出运单');
     }
+    if (options?.scope !== 'selected' && options?.scope !== 'filtered') {
+      throw new WaybillExportError('无效的导出范围');
+    }
+    const marks = customer ? await getCustomerWaybillMarks(prisma, actor.userId) : [];
+    if (customer && marks.length === 0) {
+      throw new WaybillExportError('您暂未绑定任何客户唛头，无法导出运单');
+    }
+
+    let filters: Prisma.WaybillWhereInput;
+    if (options.scope === 'selected') {
+      if (!Array.isArray(options.ids) || !options.ids.length ||
+        options.ids.some(id => typeof id !== 'string' || !id.trim())) {
+        throw new WaybillExportError('请至少选择一票有效运单进行导出');
+      }
+      filters = { id: { in: options.ids } };
+    } else {
+      if (customer && (options.forwarderChannel || options.customsType)) {
+        throw new WaybillExportError('无权使用内部筛选条件');
+      }
+      filters = buildWaybillWhere(options, customer);
+    }
+    const where: Prisma.WaybillWhereInput = customer
+      ? { AND: [filters, { userMark: { in: marks } }] }
+      : filters;
 
     // 安全上限检查 (最多 5000 票运单)
     const count = await prisma.waybill.count({ where });
     if (count > 5000) {
-      throw new Error(`当前筛选共 ${count} 票运单，超过了单次导出 5,000 条的安全上限。请通过选择日期或起运仓缩小范围后再导出。`);
+      throw new WaybillExportError(`当前筛选共 ${count} 票运单，超过了单次导出 5,000 条的安全上限。请通过选择日期或起运仓缩小范围后再导出。`);
     }
 
     if (count === 0) {
-      throw new Error('当前筛选条件下没有可导出的运单数据');
+      throw new WaybillExportError('当前筛选条件下没有可导出的运单数据');
     }
 
     // 确定导出的列
-    const columnKeys = options.columns && options.columns.length > 0
-      ? options.columns.filter((k) => EXPORT_COLUMN_REGISTRY[k])
-      : Object.keys(EXPORT_COLUMN_REGISTRY);
+    if (options.columns !== undefined && (!Array.isArray(options.columns) ||
+      options.columns.some(key => typeof key !== 'string'))) {
+      throw new WaybillExportError('无效的导出列');
+    }
+    const requestedColumns = options.columns?.length ? options.columns : Object.keys(EXPORT_COLUMN_REGISTRY);
+    const columnKeys = requestedColumns.filter(key => Object.hasOwn(EXPORT_COLUMN_REGISTRY, key) &&
+      (!customer || CUSTOMER_EXPORT_COLUMNS.has(key)));
 
     if (columnKeys.length === 0) {
-      throw new Error('请至少选择一列进行导出');
+      throw new WaybillExportError('请至少选择一列进行导出');
     }
 
     const selectedColumnDefs = columnKeys.map((k) => EXPORT_COLUMN_REGISTRY[k]);
@@ -570,11 +609,15 @@ export class WaybillExportService {
         items: {
           orderBy: { itemIndex: 'asc' },
         },
-        containerMaster: true,
+        fees: true,
+        containerMaster: {
+          include: { fees: true },
+        },
       },
       orderBy: { createdAt: 'desc' },
       take: 5000,
     });
+    const effectiveWaybills = waybills.map(withEffectiveWaybillFinancials);
 
     // 创建 Excel 工作簿
     const workbook = new ExcelJS.Workbook();
@@ -622,7 +665,7 @@ export class WaybillExportService {
 
     // 填充数据行 (货物明细拆行模式：1件/1明细 = 1行)
     let rowIndex = 2;
-    for (const wb of waybills) {
+    for (const wb of effectiveWaybills) {
       const items = wb.items || [];
       const totalItems = items.length;
 

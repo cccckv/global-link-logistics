@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { Navigate, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Search, X, Download, ChevronDown, ChevronLeft, ChevronRight, Package, Calendar } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -130,15 +130,15 @@ const getStatusColor = (status: string) => {
   return colors[status] || 'text-gray-600 bg-gray-50';
 };
 
-const calculateWeight = (order: any) => {
+const calculateWeight = (order: QuickOrder) => {
   if (!order.declarations || order.declarations.length === 0) return '-';
-  const total = order.declarations.reduce((sum: number, d: any) => sum + (Number(d.weight) || 0), 0);
+  const total = order.declarations.reduce((sum: number, d: QuickOrderDeclaration) => sum + (Number(d.weight) || 0), 0);
   return `${total.toFixed(2)}kg`;
 };
 
-const calculateVolume = (order: any) => {
+const calculateVolume = (order: QuickOrder) => {
   if (!order.declarations || order.declarations.length === 0) return '-';
-  const total = order.declarations.reduce((sum: number, d: any) => {
+  const total = order.declarations.reduce((sum: number, d: QuickOrderDeclaration) => {
     const l = Number(d.length) || 0;
     const w = Number(d.width) || 0;
     const h = Number(d.height) || 0;
@@ -294,6 +294,17 @@ function TabButton({ active, onClick, label }: TabButtonProps) {
 }
 
 export default function AdminOrderManagement() {
+  let user: unknown;
+  try {
+    user = JSON.parse(localStorage.getItem('user') ?? 'null');
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  const isAdmin = typeof user === 'object' && user !== null && 'userRole' in user && user.userRole === 'ADMIN';
+  return isAdmin ? <AdminOrderWorkspace /> : <Navigate to="/" replace />;
+}
+
+function AdminOrderWorkspace() {
   const navigate = useNavigate();
   const [orders, setOrders] = useState<QuickOrder[]>([]);
   const [loading, setLoading] = useState(true);
@@ -338,20 +349,6 @@ export default function AdminOrderManagement() {
   const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
-  const user = JSON.parse(localStorage.getItem('user') || '{}');
-  if (user.userRole !== 'ADMIN') {
-    navigate('/');
-    return null;
-  }
-
-  useEffect(() => {
-    fetchCounts();
-  }, []);
-
-  useEffect(() => {
-    loadOrders();
-  }, [activeTab, pagination.page, pagination.limit]);
-
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (searchTypeRef.current && !searchTypeRef.current.contains(event.target as Node)) {
@@ -362,24 +359,20 @@ export default function AdminOrderManagement() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const fetchCounts = async () => {
+  const fetchCounts = useCallback(async () => {
     try {
       const response = await quickOrderApi.getCounts();
       setCounts(response.data);
-    } catch {}
-  };
+    } catch {
+      toast.error('加载订单统计失败');
+    }
+  }, []);
 
-  const loadOrders = async () => {
+  const { page, limit } = pagination;
+  const loadOrders = useCallback(async () => {
     setLoading(true);
     try {
-      const params: any = {
-        page: pagination.page,
-        limit: pagination.limit,
-      };
-      const tabStatus = tabStatusMap[activeTab];
-      if (tabStatus) params.status = tabStatus;
-
-      const response = await quickOrderApi.getList(params);
+      const response = await quickOrderApi.getList({ page, limit, status: tabStatusMap[activeTab] });
       setOrders(response.data.data || []);
       if (response.data.pagination) {
         setPagination(prev => ({
@@ -395,15 +388,23 @@ export default function AdminOrderManagement() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [activeTab, page, limit]);
+
+  useEffect(() => {
+    void fetchCounts();
+  }, [fetchCounts]);
+
+  useEffect(() => {
+    void loadOrders();
+  }, [loadOrders]);
 
   const handleSearch = async () => {
     setLoading(true);
     try {
-      const params: any = { page: 1, limit: pagination.limit };
+      const params: NonNullable<Parameters<typeof quickOrderApi.getList>[0]> = { page: 1, limit: pagination.limit };
       if (markKeyword.trim()) params.mark = markKeyword.trim();
       if (searchKeyword.trim()) { params.searchType = searchType; params.keyword = searchKeyword.trim(); }
-      if (orderTypeFilter) params.orderType = orderTypeFilter;
+      if (orderTypeFilter) params.orderType = orderTypeFilter as NonNullable<Parameters<typeof quickOrderApi.getList>[0]>['orderType'];
       if (warehouseFilter) params.warehouse = warehouseFilter;
       if (startDate) params.startDate = startDate;
       if (endDate) params.endDate = endDate;
@@ -444,7 +445,7 @@ export default function AdminOrderManagement() {
         if (tabStatus) params.status = tabStatus;
         if (markKeyword.trim()) params.mark = markKeyword.trim();
         if (searchKeyword.trim()) { params.searchType = searchType; params.keyword = searchKeyword.trim(); }
-        if (orderTypeFilter) params.orderType = orderTypeFilter;
+        if (orderTypeFilter) params.orderType = orderTypeFilter as NonNullable<Parameters<typeof quickOrderApi.getList>[0]>['orderType'];
         if (warehouseFilter) params.warehouse = warehouseFilter;
         if (startDate) params.startDate = startDate;
         if (endDate) params.endDate = endDate;
@@ -483,7 +484,8 @@ export default function AdminOrderManagement() {
   const toggleExportColumn = (key: string) => {
     setExportColumnKeys(prev => {
       const next = new Set(prev);
-      next.has(key) ? next.delete(key) : next.add(key);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   };
@@ -524,7 +526,7 @@ export default function AdminOrderManagement() {
     if (!selectedIds.size || !targetStatus) return;
     setBatchUpdating(true);
     try {
-      const result = await quickOrderApi.batchUpdateStatus([...selectedIds], targetStatus as any);
+      const result = await quickOrderApi.batchUpdateStatus([...selectedIds], targetStatus as QuickOrderStatus);
       toast.success(`已更新 ${result.data.updatedCount} 条订单状态`);
       setShowBatchConfirm(false);
       setTargetStatus('');

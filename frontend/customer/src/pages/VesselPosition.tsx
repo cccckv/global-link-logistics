@@ -1,3 +1,4 @@
+import { getApiErrorField } from '../lib/api-error';
 import { useState } from 'react';
 import { Search, Ship, MapPin, Navigation, Anchor, Clock, Loader, ArrowLeft } from 'lucide-react';
 import { vesselApi, type VesselSearchResult, type VesselPosition } from '../lib/api';
@@ -5,7 +6,7 @@ import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 
-delete (L.Icon.Default.prototype as any)._getIconUrl;
+Reflect.deleteProperty(L.Icon.Default.prototype, '_getIconUrl');
 L.Icon.Default.mergeOptions({
   iconRetinaUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon-2x.png',
   iconUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png',
@@ -53,8 +54,8 @@ export default function VesselPosition() {
       } else {
         setError(response.data.message || '搜索失败');
       }
-    } catch (err: any) {
-      setError(err.response?.data?.message || '搜索失败，请稍后重试');
+    } catch (err) {
+      setError(getApiErrorField(err, 'message') || '搜索失败，请稍后重试');
     } finally {
       setLoading(false);
     }
@@ -73,8 +74,8 @@ export default function VesselPosition() {
       } else {
         setError(response.data.message || '未找到该船舶详细信息');
       }
-    } catch (err: any) {
-      setError(err.response?.data?.message || '获取船舶位置失败');
+    } catch (err) {
+      setError(getApiErrorField(err, 'message') || '获取船舶位置失败');
     } finally {
       setDetailLoading(false);
     }

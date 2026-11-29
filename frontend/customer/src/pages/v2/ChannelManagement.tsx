@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import { getApiErrorField } from '../../lib/api-error';
+import React, { useState, useEffect, useCallback } from 'react';
 import { toast } from 'sonner';
 import {
   Ship,
@@ -108,23 +109,23 @@ export const ChannelManagementPage: React.FC = () => {
     note: '',
   });
 
-  const loadChannels = async () => {
+  const loadChannels = useCallback(async () => {
     setIsLoading(true);
     try {
       const res = await channelV2Api.list({ category: activeCategory });
       if (res.data.success) {
         setChannels(res.data.data);
       }
-    } catch (err: any) {
-      toast.error('加载渠道列表失败: ' + (err.response?.data?.error || err.message));
+    } catch (err) {
+      toast.error('加载渠道列表失败: ' + (getApiErrorField(err, 'error') || (err instanceof Error ? err.message : undefined)));
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [activeCategory]);
 
   useEffect(() => {
-    loadChannels();
-  }, [activeCategory]);
+    void loadChannels();
+  }, [loadChannels]);
 
   const handleOpenCreateModal = () => {
     setEditingChannel(null);
@@ -192,8 +193,8 @@ export const ChannelManagementPage: React.FC = () => {
 
       setIsModalOpen(false);
       loadChannels();
-    } catch (err: any) {
-      toast.error('保存渠道失败: ' + (err.response?.data?.error || err.message));
+    } catch (err) {
+      toast.error('保存渠道失败: ' + (getApiErrorField(err, 'error') || (err instanceof Error ? err.message : undefined)));
     }
   };
 
@@ -203,8 +204,8 @@ export const ChannelManagementPage: React.FC = () => {
       await channelV2Api.update(ch.id, { isDefault: true });
       toast.success(`已将【${ch.name}】设为当前分类默认渠道`);
       loadChannels();
-    } catch (err: any) {
-      toast.error('设置默认渠道失败: ' + (err.response?.data?.error || err.message));
+    } catch (err) {
+      toast.error('设置默认渠道失败: ' + (getApiErrorField(err, 'error') || (err instanceof Error ? err.message : undefined)));
     }
   };
 
@@ -213,8 +214,8 @@ export const ChannelManagementPage: React.FC = () => {
       await channelV2Api.toggleActive(ch.id);
       toast.success(`已${ch.isActive ? '停用' : '启用'}【${ch.name}】`);
       loadChannels();
-    } catch (err: any) {
-      toast.error('操作失败: ' + (err.response?.data?.error || err.message));
+    } catch (err) {
+      toast.error('操作失败: ' + (getApiErrorField(err, 'error') || (err instanceof Error ? err.message : undefined)));
     }
   };
 
@@ -226,8 +227,8 @@ export const ChannelManagementPage: React.FC = () => {
       await channelV2Api.delete(ch.id);
       toast.success(`已删除渠道【${ch.name}】`);
       loadChannels();
-    } catch (err: any) {
-      toast.error('删除失败: ' + (err.response?.data?.error || err.message));
+    } catch (err) {
+      toast.error('删除失败: ' + (getApiErrorField(err, 'error') || (err instanceof Error ? err.message : undefined)));
     }
   };
 

@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { waybillV2Api, type Waybill, type WaybillStatus } from '../../lib/v2-api';
+import { oceanTrackingApi, type CustomerWaybillContainer } from '../../lib/ocean-tracking-api';
 import { copyToClipboard } from '../../lib/clipboard';
 import {
   Package,
@@ -43,8 +44,79 @@ const TIMELINE_STEPS = [
   { key: 'DELIVERED', label: '海外签收' },
 ];
 
+type ContainerState =
+  | { readonly kind: 'loading' | 'error' }
+  | { readonly kind: 'loaded'; readonly container: CustomerWaybillContainer | null };
+
+function isCustomerSession(): boolean {
+  try {
+    const user = localStorage.getItem('user');
+    return user !== null && JSON.parse(user)?.userRole === 'USER';
+  } catch {
+    return false;
+  }
+}
+
+function WaybillContainerUpdate({ id }: { readonly id: string }) {
+  const [state, setState] = useState<ContainerState>({ kind: 'loading' });
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void oceanTrackingApi.customerWaybillContainer(id, controller.signal).then(
+      container => { if (!controller.signal.aborted) setState({ kind: 'loaded', container }); },
+      () => { if (!controller.signal.aborted) setState({ kind: 'error' }); },
+    );
+    return () => controller.abort();
+  }, [id, attempt]);
+
+  const container = state.kind === 'loaded' ? state.container : null;
+  const latest = container?.latest;
+
+  return (
+    <section aria-labelledby="waybill-container-update" className="border-t border-gray-100 pt-4">
+      <h2 id="waybill-container-update" className="flex items-center gap-2 text-sm font-bold text-gray-900">
+        <MapPin aria-hidden="true" className="h-4 w-4 text-primary" /> 本柜动态
+      </h2>
+      <div className="mt-2 text-sm text-gray-600" aria-live="polite">
+        {state.kind === 'loading' && <p>正在加载货柜动态…</p>}
+        {state.kind === 'error' && <p>无法加载货柜动态。</p>}
+        {state.kind === 'loaded' && !container && <p>该运单暂未关联海运货柜。</p>}
+        {container && (
+          <>
+            <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 [overflow-wrap:anywhere]">
+              <div><dt className="text-xs text-gray-500">货柜号</dt><dd className="font-mono font-medium text-gray-900">{container.containerNo}</dd></div>
+              {latest && (
+                <>
+                  <div><dt className="text-xs text-gray-500">最新动态</dt><dd className="font-medium text-gray-900">{latest.status}</dd></div>
+                  <div><dt className="text-xs text-gray-500">最近记录地点</dt><dd>{latest.location}</dd></div>
+                  <div>
+                    <dt className="text-xs text-gray-500">{latest.timeKind === 'actual' ? '实际时间' : '记录时间（类型未确认）'}</dt>
+                    <dd><time dateTime={latest.time.replace(' ', 'T')}>{latest.time}</time></dd>
+                  </div>
+                </>
+              )}
+            </dl>
+            {!latest && <p className="mt-2">暂无本柜动态记录。</p>}
+          </>
+        )}
+      </div>
+      {state.kind === 'error' && (
+        <button type="button" className="mt-2 min-h-11 rounded-lg border border-gray-200 px-3 text-sm font-medium text-primary hover:bg-gray-50"
+          onClick={() => { setState({ kind: 'loading' }); setAttempt(value => value + 1); }}>
+          重新加载
+        </button>
+      )}
+    </section>
+  );
+}
+
 export default function CustomerWaybillDetail() {
   const { id } = useParams<{ id: string }>();
+  return id ? <CustomerWaybillDetails key={id} id={id} /> : null;
+}
+
+function CustomerWaybillDetails({ id }: { readonly id: string }) {
   const navigate = useNavigate();
   const [waybill, setWaybill] = useState<Waybill | null>(null);
   const [loading, setLoading] = useState(true);
@@ -52,25 +124,13 @@ export default function CustomerWaybillDetail() {
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    if (id) {
-      loadDetail(id);
-    }
+    let active = true;
+    void waybillV2Api.getById(id).then(
+      ({ data }) => { if (active && data.success) setWaybill(data.data); },
+      () => { if (active) toast.error('无法加载该运单详情或您无权查看此运单'); },
+    ).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, [id]);
-
-  const loadDetail = async (wbId: string) => {
-    setLoading(true);
-    try {
-      const res = await waybillV2Api.getById(wbId);
-      if (res.data.success) {
-        setWaybill(res.data.data);
-      }
-    } catch (err: any) {
-      console.error('加载运单详情失败:', err);
-      toast.error('无法加载该运单详情或您无权查看此运单');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleCopy = async (text: string, key: string) => {
     if (!text) return;
@@ -89,7 +149,7 @@ export default function CustomerWaybillDetail() {
     return Array.isArray(waybill?.fees)
       ? waybill.fees.filter((f) => f.feeDirection === 'RECEIVABLE')
       : [];
-  }, [waybill?.fees]);
+  }, [waybill]);
 
   const totalReceivableCalculated = useMemo(() => {
     return receivableFees.reduce(
@@ -178,7 +238,7 @@ export default function CustomerWaybillDetail() {
             onClick={() => navigate('/customer/waybills')}
             className="px-4 py-2 bg-primary text-white text-xs font-medium rounded-lg hover:bg-primary-dark transition"
           >
-            返回我的运单
+            返回运单列表
           </button>
         </div>
       </div>
@@ -276,6 +336,9 @@ export default function CustomerWaybillDetail() {
               })}
             </div>
           </div>
+
+          {isCustomerSession() && waybill.status !== 'CANCELLED' &&
+            (waybill.orderType === 'SEA_LCL' || waybill.orderType === 'SEA_FCL') && <WaybillContainerUpdate id={id} />}
         </div>
 
         {/* 2-Column Info: Cargo Details & Address Info */}
@@ -375,8 +438,8 @@ export default function CustomerWaybillDetail() {
                         src={att.fileUrl}
                         alt={att.fileName || '凭据图片'}
                         className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-                        onError={(e: any) => {
-                          e.target.style.display = 'none';
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
                         }}
                       />
                       <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white text-xs gap-1 font-medium">

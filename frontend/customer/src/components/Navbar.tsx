@@ -1,10 +1,11 @@
+import type { User as AccountUser } from '../lib/api';
 import { Link, useNavigate } from 'react-router-dom';
 import { Package, LogOut, User } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 export default function Navbar() {
   const navigate = useNavigate();
-  const [user, setUser] = useState<any>(null);
+  const [user, setUser] = useState<AccountUser | null>(null);
 
   useEffect(() => {
     const loadUser = () => {

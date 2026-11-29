@@ -35,10 +35,13 @@ export default function InternalRoute({ children }: InternalRouteProps) {
   const userData = localStorage.getItem('user');
   if (!userData) return null;
 
+  let allowed: boolean;
   try {
     const user = JSON.parse(userData);
-    return user.userRole !== 'USER' ? <>{children}</> : null;
+    allowed = user.userRole !== 'USER';
   } catch {
     return null;
   }
+
+  return allowed ? <>{children}</> : null;
 }

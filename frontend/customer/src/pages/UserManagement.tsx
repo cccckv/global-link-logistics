@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import type { LucideIcon } from 'lucide-react';
+import { getApiErrorField } from '../lib/api-error';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { toast } from 'sonner';
 import { userApi, type User, type UserRoleType } from '../lib/api';
 import { customerV2Api, type Customer } from '../lib/v2-api';
@@ -23,7 +25,7 @@ const ROLE_CONFIG: Record<
   UserRoleType,
   {
     label: string;
-    icon: any;
+    icon: LucideIcon;
     badgeCls: string;
     description: string;
   }
@@ -58,7 +60,8 @@ export default function UserManagement() {
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchKeyword, setSearchKeyword] = useState('');
-  const [roleFilter, setRoleFilter] = useState<string>('ALL');
+  const [appliedSearch, setAppliedSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState<UserRoleType | 'ALL'>('ALL');
 
   // Customer pool for quick shippingMark picking
   const [customerPool, setCustomerPool] = useState<Customer[]>([]);
@@ -82,9 +85,6 @@ export default function UserManagement() {
   const [markInputText, setMarkInputText] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    loadUsers();
-  }, [pagination.page, pagination.limit, roleFilter]);
 
   useEffect(() => {
     loadCustomerPool();
@@ -101,11 +101,11 @@ export default function UserManagement() {
     }
   };
 
-  const loadUsers = async () => {
+  const loadUsers = useCallback(async () => {
     try {
       setLoading(true);
-      const params: any = {
-        search: searchKeyword.trim() || undefined,
+      const params: NonNullable<Parameters<typeof userApi.list>[0]> = {
+        search: appliedSearch.trim() || undefined,
         page: pagination.page,
         limit: pagination.limit,
       };
@@ -116,18 +116,24 @@ export default function UserManagement() {
       const response = await userApi.list(params);
       setUsers(response.data.data);
       setPagination(response.data.pagination);
-    } catch (error: any) {
+    } catch (error) {
       console.error('加载用户列表失败:', error);
-      toast.error(error.response?.data?.error || '加载用户列表失败');
+      toast.error(getApiErrorField(error, 'error') || '加载用户列表失败');
     } finally {
       setLoading(false);
     }
-  };
+  }, [pagination.page, pagination.limit, roleFilter, appliedSearch]);
+
+  useEffect(() => {
+    void loadUsers();
+  }, [loadUsers]);
 
   const handleSearch = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setPagination((prev) => ({ ...prev, page: 1 }));
-    loadUsers();
+    const nextSearch = searchKeyword.trim();
+    setAppliedSearch(nextSearch);
+    if (nextSearch === appliedSearch && pagination.page === 1) void loadUsers();
   };
 
   const openCreateModal = () => {
@@ -193,7 +199,7 @@ export default function UserManagement() {
     try {
       if (editingUser) {
         // Update user
-        const updatePayload: any = {
+        const updatePayload: Parameters<typeof userApi.update>[1] = {
           name: formName.trim(),
           phone: formPhone.trim(),
           userRole: formRole,
@@ -223,9 +229,9 @@ export default function UserManagement() {
 
       closeModal();
       loadUsers();
-    } catch (error: any) {
+    } catch (error) {
       console.error('保存用户失败:', error);
-      toast.error(error.response?.data?.error || '操作失败，请检查手机号是否已被占用');
+      toast.error(getApiErrorField(error, 'error') || '操作失败，请检查手机号是否已被占用');
     } finally {
       setSubmitting(false);
     }
@@ -240,9 +246,9 @@ export default function UserManagement() {
       await userApi.delete(user.id);
       toast.success('用户已删除');
       loadUsers();
-    } catch (error: any) {
+    } catch (error) {
       console.error('删除用户失败:', error);
-      toast.error(error.response?.data?.error || '删除用户失败');
+      toast.error(getApiErrorField(error, 'error') || '删除用户失败');
     }
   };
 
@@ -297,13 +303,13 @@ export default function UserManagement() {
 
             {/* Role Filter Tabs */}
             <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-lg w-full md:w-auto overflow-x-auto">
-              {[
+              {([
                 { id: 'ALL', label: '全部角色' },
                 { id: 'ADMIN', label: '管理员' },
                 { id: 'SALES', label: '业务员' },
                 { id: 'FINANCE', label: '财务' },
                 { id: 'USER', label: '普通用户' },
-              ].map((tab) => (
+              ] as const).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"

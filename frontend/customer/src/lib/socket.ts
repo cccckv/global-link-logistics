@@ -1,3 +1,4 @@
+import type { TrackingEvent } from './api';
 import { io, Socket } from 'socket.io-client';
 
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || '';
@@ -43,7 +44,7 @@ export const disconnectSocket = () => {
   }
 };
 
-export const subscribeToTracking = (trackingNumber: string, callback: (event: any) => void) => {
+export const subscribeToTracking = (trackingNumber: string, callback: (event: TrackingEvent) => void) => {
   const socket = getSocket();
   
   if (!socket.connected) {

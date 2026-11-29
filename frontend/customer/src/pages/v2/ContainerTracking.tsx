@@ -1,5 +1,11 @@
-import React, { useState, useEffect } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { getApiErrorField } from '../../lib/api-error';
+import { hasImportSession } from './ocean-tracking/import-session';
+import { oceanTrackingApi, type StaffAutoSubscription } from '../../lib/ocean-tracking-api';
+import { useTrackingRead } from './ocean-tracking/tracking-ui';
+import { SubscriptionWorkspace } from './OceanTracking';
+import { trackingAccess } from './ocean-tracking/tracking-access';
+import React, { useState, useEffect, useEffectEvent, useCallback, useRef } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   Container,
@@ -7,8 +13,6 @@ import {
   Search,
   Anchor,
   Layers,
-  ChevronDown,
-  ChevronRight,
   DollarSign,
   Edit3,
   Trash2,
@@ -40,12 +44,34 @@ const STATUS_MAP: Record<ContainerStatus, { label: string; color: string }> = {
   COMPLETED: { label: '全部完结', color: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
 };
 
+const AUTO_SUBSCRIPTION_LABELS = {
+  NOT_REGISTERED: '未登记',
+  PENDING: '待提交',
+  SUBMITTING: '提交中',
+  UNKNOWN: '结果待核对',
+  REJECTED: '订阅被拒绝',
+  CANCELLED: '已取消',
+  DETAIL_PENDING: '已订阅，等待本柜详情',
+  READY: '已订阅，本柜详情已就绪',
+} as const satisfies Record<Exclude<StaffAutoSubscription['status'], 'MISSING_FIELDS'>, string>;
+
+const TRANSPORT_FIELD_LABELS = { carrierCode: '船司代码', billOfLading: '提单号', actualContainerNo: '实际柜号' } as const;
+
 export default function ContainerTracking() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
+  const view = searchParams.get('view') ?? 'containers';
+  const action = searchParams.get('action');
+  const subscriptionAccess = trackingAccess();
+  const canSubscribe = subscriptionAccess?.mode === 'write';
   const urlSearch = searchParams.get('search') || searchParams.get('containerNo') || '';
 
   const [containers, setContainers] = useState<ContainerMaster[]>([]);
+  const readSummaries = useCallback((signal: AbortSignal) => oceanTrackingApi.containerSummaries(containers.map(row => row.id), signal), [containers]);
+  const summaries = useTrackingRead(readSummaries, containers.length > 0 && view === 'containers');
+  const listRevision = useRef(0);
+  const [pageInfo, setPageInfo] = useState({ page: 1, totalPages: 1, total: 0 });
   const [channels, setChannels] = useState<ShippingChannel[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState(urlSearch);
@@ -54,7 +80,7 @@ export default function ContainerTracking() {
   const [selectedDestPort, setSelectedDestPort] = useState<string>('ALL');
   const [filterMissingBookingFee, setFilterMissingBookingFee] = useState<boolean>(false);
   const [missingBookingFeeCount, setMissingBookingFeeCount] = useState<number>(0);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(searchParams.get('containerId'));
 
   // New container modal
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -177,8 +203,10 @@ export default function ContainerTracking() {
     overrideStatus?: string,
     overrideOrigin?: string,
     overrideDest?: string,
-    overrideMissingFee?: boolean
+    overrideMissingFee?: boolean,
+    page = 1
   ) => {
+    const revision = ++listRevision.current;
     setLoading(true);
     try {
       const q = overrideSearch !== undefined ? overrideSearch : searchQuery;
@@ -188,6 +216,7 @@ export default function ContainerTracking() {
       const isMissingFee = overrideMissingFee !== undefined ? overrideMissingFee : filterMissingBookingFee;
 
       const res = await containerV2Api.list({
+        page,
         search: q.trim() || undefined,
         status: st !== 'ALL' ? (st as ContainerStatus) : undefined,
         originPort: org !== 'ALL' ? org : undefined,
@@ -195,7 +224,9 @@ export default function ContainerTracking() {
         missingBookingFee: isMissingFee ? 'true' : undefined,
       });
 
+      if (revision !== listRevision.current) return;
       if (res.data.success) {
+        setPageInfo(res.data.pagination);
         const list: ContainerMaster[] = res.data.data;
         setContainers(list);
 
@@ -209,10 +240,10 @@ export default function ContainerTracking() {
           setExpandedId(exact.id);
         }
       }
-    } catch (err: any) {
-      toast.error('加载集装箱失败');
+    } catch {
+      if (revision === listRevision.current) toast.error('加载集装箱失败');
     } finally {
-      setLoading(false);
+      if (revision === listRevision.current) setLoading(false);
     }
   };
 
@@ -237,15 +268,14 @@ export default function ContainerTracking() {
       });
   }, []);
 
+  const loadUrlSearch = useEffectEvent((search: string) => {
+    setSearchQuery(search);
+    void loadContainers(search);
+  });
+
   useEffect(() => {
-    const urlQ = searchParams.get('search') || searchParams.get('containerNo') || '';
-    if (urlQ) {
-      setSearchQuery(urlQ);
-      loadContainers(urlQ);
-    } else {
-      loadContainers();
-    }
-  }, [searchParams]);
+    if (view === 'containers') loadUrlSearch(urlSearch);
+  }, [view, urlSearch, searchParams]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -254,7 +284,6 @@ export default function ContainerTracking() {
     } else {
       setSearchParams({});
     }
-    loadContainers(searchQuery);
   };
 
   const handleClearSearch = () => {
@@ -312,8 +341,8 @@ export default function ContainerTracking() {
       setClearanceChannel('');
       setTruckingChannel('');
       loadContainers();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '创建失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '创建失败');
     }
   };
 
@@ -386,8 +415,8 @@ export default function ContainerTracking() {
       toast.success('集装箱货柜信息已成功修改！');
       setEditingContainer(null);
       loadContainers();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '更新失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '更新失败');
     }
   };
 
@@ -407,8 +436,8 @@ export default function ContainerTracking() {
         setEditingContainer(null);
       }
       loadContainers();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '删除失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '删除失败');
     }
   };
 
@@ -434,8 +463,8 @@ export default function ContainerTracking() {
       await containerV2Api.update(cId, { status });
       toast.success('集装箱状态与名下散货已同步更新');
       loadContainers();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '更新状态失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '更新状态失败');
     }
   };
 
@@ -455,7 +484,7 @@ export default function ContainerTracking() {
       setFeeAmount(0);
       setFeeNote('');
       loadContainers();
-    } catch (err: any) {
+    } catch {
       toast.error('添加费用失败');
     }
   };
@@ -465,21 +494,13 @@ export default function ContainerTracking() {
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 bg-indigo-100 text-indigo-800 rounded-full text-xs font-bold">
-              海运干线
-            </span>
-            <h1 className="text-2xl font-bold text-slate-900">集装箱整柜与清关跟踪</h1>
-          </div>
-          <p className="text-slate-500 text-xs mt-1">
-            监控集装箱航运干线节点、穿透查看柜内装载的所有散货拼箱明细与整柜全链路成本链
-          </p>
+          <h1 className="text-2xl font-bold text-slate-900">集装箱跟踪</h1>
         </div>
-
         <div className="flex flex-wrap items-center gap-2">
-          <Link to="/v2/containers/ocean-tracking" className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50">
-            <Anchor className="size-4" aria-hidden="true" /> 海运跟踪
-          </Link>
+          {canSubscribe && <>
+            <button className="rounded-xl border bg-white px-4 py-2.5 text-xs font-bold" onClick={() => setSearchParams({view: 'subscriptions', action: 'create'})}>新增订阅</button>
+            <button className="rounded-xl border bg-white px-4 py-2.5 text-xs font-bold" onClick={() => setSearchParams({view: 'subscriptions', action: 'import'})}>{hasImportSession(subscriptionAccess.storageKey) ? '恢复批量导入' : '批量导入'}</button>
+          </>}
           <button
             onClick={handleOpenCreateModal}
             className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-md shadow-indigo-600/20 flex items-center gap-1.5 transition-all self-start md:self-auto"
@@ -490,6 +511,17 @@ export default function ContainerTracking() {
         </div>
       </div>
 
+      <nav aria-label="集装箱工作区" className="flex gap-2 border-b border-slate-200">
+        {([['containers', '货柜列表'], ['subscriptions', '全部订阅'], ['unlinked', '待关联订阅']] as const).map(([key, label]) => (
+          <button key={key} type="button" aria-current={view === key ? 'page' : undefined}
+            className={`border-b-2 px-4 py-2 text-sm font-semibold ${view === key ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-600'}`}
+            onClick={() => setSearchParams({view: key})}>{label}</button>
+        ))}
+      </nav>
+      {view === 'subscriptions' || view === 'unlinked' ? (
+        <SubscriptionWorkspace key={location.key} unlinked={view === 'unlinked'}
+          initialPanel={action === 'create' || action === 'import' ? action : null} initialId={searchParams.get('subscriptionId')} />
+      ) : <>
       {/* Search & Filter Toolbar */}
       <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-4">
         <form onSubmit={handleSearchSubmit} className="flex flex-col md:flex-row gap-3">
@@ -679,7 +711,7 @@ export default function ContainerTracking() {
               </span>
             )}
             <span className="ml-auto text-slate-500 font-medium">
-              共筛选出 <strong className="text-indigo-700 font-bold">{containers.length}</strong> 个集装箱货柜
+              共筛选出 <strong className="text-indigo-700 font-bold">{pageInfo.total}</strong> 个集装箱货柜
             </span>
           </div>
         )}
@@ -691,11 +723,17 @@ export default function ContainerTracking() {
           <div className="py-12 text-center text-slate-400">正在加载集装箱数据...</div>
         ) : containers.length === 0 ? (
           <div className="p-12 text-center text-slate-400 bg-white rounded-2xl border border-slate-200">
-            暂无集装箱数据，点击右上角“新建集装箱”
+            <p>{urlSearch || selectedStatus !== 'ALL' || selectedOriginPort !== 'ALL' || selectedDestPort !== 'ALL' || filterMissingBookingFee
+              ? '没有符合筛选条件的货柜。' : '暂无集装箱数据。已导入的海运订阅可在「全部订阅」查看。'}</p>
+            <button type="button" className="mt-3 font-semibold text-indigo-700 hover:underline"
+              onClick={() => setSearchParams({view: 'subscriptions'})}>查看全部订阅</button>
           </div>
         ) : (
           containers.map((container) => {
             const isExpanded = expandedId === container.id;
+            const summary = summaries.data?.get(container.id);
+            const autoSubscription = summary?.autoSubscription;
+            const latestOceanEvent = autoSubscription?.status === 'READY' ? autoSubscription.latest ?? summary?.latest ?? null : summary?.latest ?? null;
             const st = STATUS_MAP[container.status] || STATUS_MAP.LOADING;
             const stuffedCount = container.waybills?.length || 0;
             const totalVol = container.waybills?.reduce((s, w) => s + Number(w.totalPayableCbm || 0), 0) || 0;
@@ -742,6 +780,19 @@ export default function ContainerTracking() {
                           </button>
                         )}
                       </div>
+                      <p className="mt-2 text-sm text-slate-700">
+                        <span className="font-semibold">海运动态 · </span>
+                        {latestOceanEvent ? <>{latestOceanEvent.status} {latestOceanEvent.location} <time className="text-xs text-slate-500">{latestOceanEvent.time}</time></>
+                          : summary ? (summary.hasSubscription || autoSubscription?.status === 'READY' || autoSubscription?.status === 'DETAIL_PENDING' ? '等待本柜动态' : '暂无动态') : summaries.error ? '读取失败' : '读取中…'}
+                      </p>
+                      {autoSubscription && (
+                        <p className="mt-1 text-xs text-slate-700">
+                          <span className="font-semibold">自动订阅 · </span>
+                          {autoSubscription.status === 'MISSING_FIELDS'
+                            ? `本次运输缺少${autoSubscription.missingFields.map(field => TRANSPORT_FIELD_LABELS[field]).join('、')}`
+                            : AUTO_SUBSCRIPTION_LABELS[autoSubscription.status]}
+                        </p>
+                      )}
                       <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 mt-2">
                         <span className="flex items-center gap-1 font-medium text-slate-800">
                           <Anchor className="w-3.5 h-3.5 text-blue-600" />
@@ -752,12 +803,15 @@ export default function ContainerTracking() {
                         )}
                         <span>船司/航次: {container.carrier || '-'} / {container.vesselVoyage || '-'}</span>
                         <span>装柜日: {container.loadingDate ? new Date(container.loadingDate).toISOString().slice(0, 10) : '-'}</span>
+                        <span>{container.actualArrivalDate ? '实际到港 ATA' : '预计到港 ETA'}: {container.actualArrivalDate || container.eta
+                          ? new Date((container.actualArrivalDate || container.eta)!).toISOString().slice(0, 10)
+                          : '-'}</span>
                       </div>
                     </div>
                   </div>
 
                   {/* Summary & Actions */}
-                  <div className="flex items-center gap-6 self-end lg:self-auto">
+                  <div className="flex flex-wrap items-center justify-start gap-3 lg:justify-end">
                     {/* Metrics */}
                     <div className="text-right">
                       <span className="text-[11px] text-slate-400 block">装载散货</span>
@@ -804,34 +858,27 @@ export default function ContainerTracking() {
                       <Trash2 className="w-4 h-4" />
                     </button>
 
-                    <Link
-                      to={`/v2/containers/ocean-tracking?${new URLSearchParams({ containerId: container.id, containerNo: container.containerNo, blNumber: container.blNumber ?? '', carrier: container.carrier ?? '', vesselVoyage: container.vesselVoyage ?? '', originPort: container.originPort ?? '', destinationPort: container.destinationPort ?? '' })}`}
-                      className="rounded-lg px-2 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
-                    >
-                      海运跟踪
-                    </Link>
-                    <button
-                      onClick={() => setExpandedId(isExpanded ? null : container.id)}
-                      className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition-colors"
-                    >
-                      {isExpanded ? <ChevronDown className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
-                    </button>
+                    <button type="button" onClick={() => setExpandedId(isExpanded ? null : container.id)} aria-expanded={isExpanded}
+                      className="rounded-lg px-2 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50">{isExpanded ? '收起详情' : '查看详情'}</button>
+
                   </div>
                 </div>
 
                 {/* Expanded Details: Stuffed Waybills & Full Cost Chain */}
                 {isExpanded && (
                   <div className="border-t border-slate-100 bg-slate-50/50 p-6 space-y-6">
+                    <SubscriptionWorkspace onContainerChange={summaries.refresh} container={{ id: container.id, number: container.containerNo, blNumber: container.blNumber ?? '',
+                      carrier: container.carrier ?? '', vesselVoyage: container.vesselVoyage ?? '', originPort: container.originPort ?? '', destinationPort: container.destinationPort ?? '', status: container.status }} />
                     {/* Stuffed Waybill Table */}
                     <div className="space-y-3">
                       <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
                         <Layers className="w-4 h-4 text-indigo-600" />
-                        柜内装载的所有拼箱运单 ({stuffedCount})
+                        关联订单 ({stuffedCount})
                       </h3>
 
                       {stuffedCount === 0 ? (
                         <p className="text-xs text-slate-400 py-4 bg-white rounded-xl text-center border border-dashed border-slate-200">
-                          该货柜内暂无装载散货。可在运单列表中批量勾选散货分配至此柜。
+                          此柜暂未关联订单。
                         </p>
                       ) : (
                         <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
@@ -919,6 +966,13 @@ export default function ContainerTracking() {
           })
         )}
       </div>
+
+      {pageInfo.totalPages > 1 && <nav aria-label="货柜分页" className="flex items-center justify-end gap-4 text-sm">
+        <button disabled={loading || pageInfo.page <= 1} onClick={() => loadContainers(undefined, undefined, undefined, undefined, undefined, pageInfo.page - 1)}>上一页</button>
+        <span>第 {pageInfo.page} / {pageInfo.totalPages} 页 · 共 {pageInfo.total} 柜</span>
+        <button disabled={loading || pageInfo.page >= pageInfo.totalPages} onClick={() => loadContainers(undefined, undefined, undefined, undefined, undefined, pageInfo.page + 1)}>下一页</button>
+      </nav>}
+      </>}
 
       {/* New Container Modal */}
       {showCreateModal && (
@@ -1189,7 +1243,7 @@ export default function ContainerTracking() {
                 </label>
                 <select
                   value={feeCurrency}
-                  onChange={(e) => handleFeeCurrencyChange(e.target.value as any)}
+                  onChange={(e) => handleFeeCurrencyChange(e.target.value as CurrencyType)}
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-bold"
                 >
                   <option value="USD">$ USD 美元</option>

@@ -108,7 +108,7 @@ export const authApi = {
   resetPassword: (data: { phone: string; code: string; newPassword: string }) =>
     api.post<{ message: string }>('/auth/forgot-password/reset', data),
   
-  getMe: () => api.get<User>('/auth/me'),
+  getMe: () => api.get<{ user: User }>('/auth/me'),
 };
 
 export const trackingApi = {
@@ -167,6 +167,7 @@ export interface QuickOrderContainer {
 
 export interface CreateQuickOrderInput {
   orderType: QuickOrderType;
+  markUserId?: string;
   warehouse?: string;
   destination: string;
   note?: string;
@@ -198,7 +199,7 @@ export interface CreateQuickOrderInput {
   overseasAddress?: QuickOrderAddress;
   receipts?: { receiptUrl: string; receiptFileName: string }[];
   overseasReceipts?: { receiptUrl: string; receiptFileName: string }[];
-  declarations?: QuickOrderDeclaration[];
+  declarations?: (Omit<QuickOrderDeclaration, 'quantity'> & { quantity?: number })[];
   containers?: QuickOrderContainer[];
 }
 
@@ -373,7 +374,7 @@ export interface UpdateUserData {
 }
 
 export const userApi = {
-  list: (params?: { search?: string; page?: number; limit?: number }) =>
+  list: (params?: { search?: string; page?: number; limit?: number; userRole?: UserRoleType }) =>
     api.get<UserListResponse>('/users', { params }),
   
   create: (data: CreateUserData) =>

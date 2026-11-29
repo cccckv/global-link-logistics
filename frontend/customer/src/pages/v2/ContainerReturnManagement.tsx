@@ -1,20 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Search, Loader2, RefreshCw, AlertTriangle, Package } from 'lucide-react';
 import { toast } from 'sonner';
-import { containerV2Api } from '../../lib/v2-api';
-
-interface Container {
-  id: string;
-  containerNo: string;
-  carrier: string | null;
-  status: string;
-  returnStatus: 'UNFINISHED' | 'PENDING' | 'RETURNING' | 'COMPLETED';
-  hasExtraCharge: boolean;
-  extraChargeReason: string | null;
-  returnAppointmentDate: string | null;
-  actualReturnDate: string | null;
-  updatedAt: string;
-}
+import { containerV2Api, type ContainerMaster, type ContainerReturnStatus, type CurrencyType } from '../../lib/v2-api';
 
 const statusMap = {
   UNFINISHED: { label: '未完结', color: 'bg-gray-100 text-gray-800' },
@@ -24,10 +11,11 @@ const statusMap = {
 };
 
 export default function ContainerReturnManagement() {
-  const [containers, setContainers] = useState<Container[]>([]);
+  const [containers, setContainers] = useState<ContainerMaster[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [filterReturnStatus, setFilterReturnStatus] = useState<string>('');
+  const [appliedSearch, setAppliedSearch] = useState('');
+  const [filterReturnStatus, setFilterReturnStatus] = useState<ContainerReturnStatus | ''>('');
   const [filterExtraCharge, setFilterExtraCharge] = useState<boolean>(false);
 
   // Pagination
@@ -35,9 +23,9 @@ export default function ContainerReturnManagement() {
   const limit = 20;
 
   // Modal states
-  const [selectedContainer, setSelectedContainer] = useState<Container | null>(null);
+  const [selectedContainer, setSelectedContainer] = useState<ContainerMaster | null>(null);
   const [showFeeModal, setShowFeeModal] = useState(false);
-  const [feeForm, setFeeForm] = useState({
+  const [feeForm, setFeeForm] = useState<{ amount: string; currency: CurrencyType; reason: string }>({
     amount: '',
     currency: 'PHP',
     reason: '',
@@ -48,63 +36,66 @@ export default function ContainerReturnManagement() {
 
   const [totalPages, setTotalPages] = useState(1);
 
-  useEffect(() => {
-    fetchContainers();
-  }, [page, filterReturnStatus, filterExtraCharge]);
 
-  const fetchContainers = async () => {
+  const fetchContainers = useCallback(async () => {
     try {
       setLoading(true);
-      const params: any = {
+      const params: NonNullable<Parameters<typeof containerV2Api.list>[0]> = {
         page,
         limit,
       };
-      if (search) params.search = search;
+      if (appliedSearch) params.search = appliedSearch;
       if (filterReturnStatus) params.returnStatus = filterReturnStatus;
       if (filterExtraCharge) params.hasExtraCharge = 'true';
 
       const res = await containerV2Api.list(params);
       if (res.data.success) {
-        setContainers(res.data.data as any);
+        setContainers(res.data.data);
         setTotalPages(res.data.pagination.totalPages || 1);
         setSelectedIds([]); // Reset selection on data load
       }
-    } catch (err: any) {
+    } catch {
       toast.error('获取货柜列表失败');
     } finally {
       setLoading(false);
     }
-  };
+  }, [page, filterReturnStatus, filterExtraCharge, appliedSearch]);
+
+  useEffect(() => {
+    void fetchContainers();
+  }, [fetchContainers]);
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
     setPage(1);
-    fetchContainers();
+    const nextSearch = search.trim();
+    setAppliedSearch(nextSearch);
+    if (nextSearch === appliedSearch && page === 1) void fetchContainers();
   };
 
-  const updateStatus = async (id: string, newStatus: string) => {
+  const updateStatus = async (id: string, newStatus: ContainerReturnStatus) => {
     try {
-      const data: any = { returnStatus: newStatus };
-      if (newStatus === 'COMPLETED') {
-        data.actualReturnDate = new Date().toISOString();
-      }
+      const data = {
+        returnStatus: newStatus,
+        actualReturnDate: newStatus === 'COMPLETED' ? new Date().toISOString() : undefined,
+      };
       const res = await containerV2Api.updateReturnStatus(id, data);
       if (res.data.success) {
         toast.success('状态更新成功');
         fetchContainers();
       }
-    } catch (err: any) {
+    } catch {
       toast.error('状态更新失败');
     }
   };
 
-  const batchUpdateStatus = async (newStatus: string) => {
+  const batchUpdateStatus = async (newStatus: ContainerReturnStatus) => {
     if (selectedIds.length === 0) return;
     try {
-      const data: any = { returnStatus: newStatus };
-      if (newStatus === 'COMPLETED') {
-        data.actualReturnDate = new Date().toISOString();
-      }
+      const data = {
+        returnStatus: newStatus,
+        actualReturnDate: newStatus === 'COMPLETED' ? new Date().toISOString() : undefined,
+      };
       
       await Promise.all(
         selectedIds.map(id => containerV2Api.updateReturnStatus(id, data))
@@ -112,7 +103,7 @@ export default function ContainerReturnManagement() {
       
       toast.success(`成功批量更新 ${selectedIds.length} 个货柜状态`);
       fetchContainers();
-    } catch (err: any) {
+    } catch {
       toast.error('批量更新状态失败，部分货柜可能未更新');
       fetchContainers();
     }
@@ -154,7 +145,7 @@ export default function ContainerReturnManagement() {
         setShowFeeModal(false);
         fetchContainers();
       }
-    } catch (err: any) {
+    } catch {
       toast.error('费用录入失败');
     }
   };
@@ -173,7 +164,7 @@ export default function ContainerReturnManagement() {
 
       <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex flex-col md:flex-row gap-4 justify-between items-center">
         <div className="flex gap-2 bg-gray-100 p-1 rounded-lg">
-          {[{ id: '', label: '全部' }, ...Object.entries(statusMap).map(([k, v]) => ({ id: k, label: v.label }))].map((tab) => (
+          {([{ id: '', label: '全部' }, ...(Object.keys(statusMap) as ContainerReturnStatus[]).map((id) => ({ id, label: statusMap[id].label }))] as const).map((tab) => (
             <button
               key={tab.id}
               onClick={() => { setFilterReturnStatus(tab.id); setPage(1); }}
@@ -297,7 +288,7 @@ export default function ContainerReturnManagement() {
                     <td className="px-6 py-4 text-right space-x-2 flex items-center justify-end">
                       <select
                         value={c.returnStatus}
-                        onChange={(e) => updateStatus(c.id, e.target.value)}
+                        onChange={(e) => updateStatus(c.id, e.target.value as ContainerReturnStatus)}
                         className="text-sm border border-gray-300 rounded-md py-1 px-2 focus:ring-blue-500 focus:border-blue-500 bg-white"
                       >
                         <option value="UNFINISHED">未完结</option>
@@ -372,7 +363,7 @@ export default function ContainerReturnManagement() {
                   <label className="block text-sm font-medium text-gray-700 mb-1">币种</label>
                   <select
                     value={feeForm.currency}
-                    onChange={(e) => setFeeForm({ ...feeForm, currency: e.target.value })}
+                    onChange={(e) => setFeeForm({ ...feeForm, currency: e.target.value as CurrencyType })}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 outline-none"
                   >
                     <option value="PHP">PHP</option>

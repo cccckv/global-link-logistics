@@ -1,5 +1,5 @@
 import { Navigate, useLocation } from 'react-router-dom';
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -38,29 +38,16 @@ function isTokenValid(token: string | null): boolean {
 }
 
 export default function ProtectedRoute({ children }: ProtectedRouteProps) {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
   const location = useLocation();
+  const token = localStorage.getItem('jwt_token');
+  const isAuthenticated = isTokenValid(token);
 
   useEffect(() => {
-    const token = localStorage.getItem('jwt_token');
-    const valid = isTokenValid(token);
-
-    if (!valid && token) {
-      // Token 已过期或损坏，主动清理
+    if (!isAuthenticated && token && localStorage.getItem('jwt_token') === token) {
       localStorage.removeItem('jwt_token');
       localStorage.removeItem('user');
     }
-
-    setIsAuthenticated(valid);
-  }, [location.pathname]);
-
-  if (isAuthenticated === null) {
-    return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
-      </div>
-    );
-  }
+  }, [isAuthenticated, token]);
 
   if (!isAuthenticated) {
     const redirectUrl = encodeURIComponent(location.pathname + location.search);

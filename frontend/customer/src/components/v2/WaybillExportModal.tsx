@@ -337,9 +337,9 @@ export const WaybillExportModal: React.FC<WaybillExportModalProps> = ({
         onExportSuccess(exportScope === 'selected' ? selectedIds.length : totalCount);
       }
       onClose();
-    } catch (err: any) {
+    } catch (err) {
       console.error('Export error:', err);
-      setErrorMessage(err.message || '导出 Excel 失败，请检查网络后重试');
+      setErrorMessage((err instanceof Error ? err.message : undefined) || '导出 Excel 失败，请检查网络后重试');
     } finally {
       setIsExporting(false);
     }

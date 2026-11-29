@@ -2,8 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { PrismaClient } from '@prisma/client';
 import { authorize } from '../../lib/auth';
 import { getUserFromRequest } from '../../lib/jwt';
-import { lookupCustomerContainers } from './customer-lookup';
-import type { ContainerLookup } from './customer-lookup';
+import { lookupCustomerWaybillContainer } from './customer-lookup';
 import { parseImportRows } from './import-service';
 import { buildOceanTrackingImportTemplate, OCEAN_TRACKING_WORKBOOK_MAX_BYTES, OceanTrackingWorkbookError,
   parseOceanTrackingWorkbook } from './import-workbook';
@@ -12,6 +11,11 @@ import { OceanTrackingError, OceanTrackingService } from './service';
 
 const trackingPath = '/api/v2/ocean-tracking';
 const previewPath = `${trackingPath}/import/preview`;
+
+type OceanTrackingPushItem = {
+  readonly id: string;
+  readonly [key: string]: unknown;
+};
 
 async function readWorkbook(request: FastifyRequest): Promise<Buffer> {
   const contentType = request.headers['content-type'];
@@ -79,29 +83,38 @@ export async function oceanTrackingRoutes(app: FastifyInstance, options: { servi
     reply.header('Cache-Control', 'private, no-store');
     return { data: { rows: await service.subscriptions.results(parseImportRows(request.body)) } };
   });
-  app.get<{ Querystring: ContainerLookup }>('/api/v2/ocean-tracking/customer/containers', {
+  app.get<{ Params: { id: string } }>(`${trackingPath}/customer/waybills/:id/container`, {
     preHandler: [app.authenticate, authorize(['USER'])],
-    schema: { querystring: { type: 'object', required: ['type', 'number'], properties: {
-      type: { type: 'string', enum: ['BL', 'CN'] },
-      number: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' },
+    schema: { params: { type: 'object', required: ['id'], properties: {
+      id: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' },
     } } },
   }, async (request, reply) => {
     reply.header('Cache-Control', 'private, no-store');
-    return { data: await lookupCustomerContainers(service.db, getUserFromRequest(request).userId, request.query) };
+    return { data: await lookupCustomerWaybillContainer(service, getUserFromRequest(request).userId, request.params.id) };
   });
-  app.get<{ Querystring: { number?: string; containerNo?: string; containerId?: string; page?: number } }>(
+  app.get<{ Querystring: { number?: string; containerNo?: string; containerId?: string; unlinked?: boolean; page?: number } }>(
     '/api/v2/ocean-tracking/orders', {
       preHandler: read,
       schema: { querystring: { type: 'object', properties: {
         number: { type: 'string', maxLength: 100 },
         containerNo: { type: 'string', maxLength: 100 },
         containerId: { type: 'string', maxLength: 100 },
+        unlinked: { type: 'boolean' },
         page: { type: 'integer', minimum: 1, maximum: 1000000 },
       } } },
     }, async request => ({ data: await service.listOrders({
       ...request.query, page: Math.max(1, Math.trunc(Number(request.query.page) || 1)),
     }) }),
   );
+  app.post<{ Body: { readonly containerIds: readonly string[] } }>(`${trackingPath}/containers/summary`, {
+    onRequest: read,
+    schema: { body: { type: 'object', required: ['containerIds'], properties: {
+      containerIds: { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' } },
+    } } },
+  }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return { data: await service.summarizeContainers(request.body.containerIds) };
+  });
   const base = '/api/v2/ocean-tracking/subscriptions';
   app.get<{ Querystring: { search?: string } }>(base, { preHandler: read,
     schema: { querystring: { type: 'object', properties: { search: { type: 'string', maxLength: 200 } } } },
@@ -111,7 +124,7 @@ export async function oceanTrackingRoutes(app: FastifyInstance, options: { servi
   app.post<{ Params: { id: string } }>(`${base}/:id/reconcile`, { preHandler: write }, async request => ({ data: await service.reconcile(request.params.id) }));
   app.get(`${base}/:id/position`, { preHandler: read }, async (_request, reply) =>
     reply.code(503).send({ error: '船位查询暂未开放' }));
-  app.post<{ Body: { id: string }[] }>('/api/integrations/ocean-tracking/events', {
+  app.post<{ Body: OceanTrackingPushItem[] }>('/api/integrations/ocean-tracking/events', {
     bodyLimit: 1024 * 1024,
     preValidation: async (request, reply) => {
       const body: unknown = request.body;
@@ -125,7 +138,7 @@ export async function oceanTrackingRoutes(app: FastifyInstance, options: { servi
       items: { type: 'object', required: ['id'], properties: { id: { type: 'string', minLength: 1, maxLength: 128 } } },
     } },
   }, async request => {
-    await service.receive(request.body);
+    await service.receive(request.body.map(item => ({ id: item.id, payload: item })));
     return { code: 200, type: 'S', message: null, time: new Date().toISOString().slice(0, 19).replace('T', ' ') };
   });
   let running = false;

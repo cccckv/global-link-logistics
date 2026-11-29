@@ -3,6 +3,8 @@ import { Prisma } from '@prisma/client';
 import type { OceanTrackingSubscription, PrismaClient } from '@prisma/client';
 import { OceanProviderError } from './provider';
 import type { BatchSubscriptionResult, OceanTrackingProvider, SubscriptionInput } from './provider';
+import { findOceanBlOverlap, foldOceanIdentifier as folded, lockOceanSubscriptionScopes,
+  normalizeOceanIdentifier as normalize } from './transport-storage';
 
 export class OceanTrackingError extends Error {
   constructor(readonly statusCode: number, message: string) { super(message); }
@@ -34,10 +36,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function validText(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.length <= max && !value.includes('\0');
-}
-
-function normalize(value: string): string {
-  return value.trim().replace(/[a-z]/g, letter => letter.toUpperCase());
 }
 
 function parseFields(row: Record<string, unknown>): Fields | string {
@@ -104,19 +102,10 @@ function batchKey(key: string, fields: Fields): string {
   return batchKeyPrefix + createHash('sha256').update(`${key}:${fields.includeHistory === true}`).digest('hex');
 }
 
-async function lockIdentities(tx: Prisma.TransactionClient, keys: Iterable<string>, shipmentKey?: string) {
-  const names = Array.from(keys, key => `ocean-identity:${key}`);
-  if (shipmentKey !== undefined) names.push(`ocean-shipment:${shipmentKey}`);
-  const locks = new Set(names.map(name => createHash('sha256').update(name).digest().readBigInt64BE()));
-  for (const lock of [...locks].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)) {
-    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(${lock})`;
-  }
-}
-
-// Match legacy values with the same JS trim and ASCII case folding used for new identities.
-const whiteSpace = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
-function folded(column: Prisma.Sql) {
-  return Prisma.sql`upper(btrim(${column}, ${whiteSpace}) COLLATE "C")`;
+async function hasBlOverlap(db: Prisma.TransactionClient, fields: Fields): Promise<boolean> {
+  if (fields.type !== 'BL') return false;
+  const overlap = await findOceanBlOverlap(db, fields.carrier, fields.number, fields.specifiedContainer);
+  return Boolean(overlap.automatic || overlap.subscriptions.length);
 }
 
 async function findIdentities(db: Prisma.TransactionClient, fields: ReadonlyMap<string, Fields>) {
@@ -174,7 +163,7 @@ export function upstreamDuplicate(row: OceanTrackingSubscription): boolean {
 }
 
 function resultRows(rows: readonly ImportRow[], matches: ReturnType<typeof matchBatch>,
-  rejected?: ReadonlySet<string>): readonly ImportResult[] {
+  rejected?: ReadonlySet<string>, blocked?: ReadonlySet<string>): readonly ImportResult[] {
   const seen = new Set<string>();
   return rows.map((input): ImportResult => {
     const { rowNumber } = input;
@@ -185,6 +174,7 @@ function resultRows(rows: readonly ImportRow[], matches: ReturnType<typeof match
     seen.add(attempt);
     const row = matches.attempts.get(attempt) ?? matches.reusableByIdentity.get(key);
     if (!row) {
+      if (blocked?.has(key)) return { rowNumber, status: 'pending', message: uncertain };
       return rejected?.has(key) ? { rowNumber, status: 'failed', message: invalidCarrier }
         : { rowNumber, status: 'not_sent', message: notSent };
     }
@@ -266,10 +256,11 @@ export class OceanSubscriptionWriter {
       const beforeLock = reusable(await findIdentities(this.db, identity));
       const allowed = beforeLock ? undefined : (await this.provider.listCarriers()).some(carrier => carrier.code === fields.carrier);
       const claim = await this.db.$transaction(async tx => {
-        await lockIdentities(tx, identity.keys(), shipmentKey);
+        await lockOceanSubscriptionScopes(tx, identity.values(), shipmentKey);
         const exact = await replay(tx);
         if (exact) return { row: exact, send: false };
         const existing = reusable(await findIdentities(tx, identity));
+        if (!existing && await hasBlOverlap(tx, fields)) throw new OceanTrackingError(409, uncertain);
         if (!existing && allowed === undefined) throw new OceanTrackingError(429, '订阅状态已变化，尚未发送，请重试');
         if (!existing && !allowed) throw new OceanTrackingError(400, invalidCarrier);
         const data = { shipmentKey, containerId, carrier: fields.carrier, type: fields.type, number: fields.number,
@@ -299,7 +290,12 @@ export class OceanSubscriptionWriter {
 
   async results(rows: readonly ImportRow[]) {
     const identities = uniqueFields(rows);
-    return resultRows(rows, matchBatch(await findIdentities(this.db, identities)));
+    const matches = matchBatch(await findIdentities(this.db, identities));
+    const blocked = new Set<string>();
+    for (const [key, fields] of identities) {
+      if (!matches.reusableByIdentity.has(key) && await hasBlOverlap(this.db, fields)) blocked.add(key);
+    }
+    return resultRows(rows, matches, undefined, blocked);
   }
 
   submit(rows: readonly ImportRow[]) {
@@ -314,16 +310,19 @@ export class OceanSubscriptionWriter {
         if (!(error instanceof OceanProviderError) || error.kind !== 'unavailable') throw error;
         return this.results(rows);
       }
-      const { matches, claimed, rejected } = await this.db.$transaction(async tx => {
-        await lockIdentities(tx, identities.keys());
+      const { matches, claimed, rejected, blocked } = await this.db.$transaction(async tx => {
+        await lockOceanSubscriptionScopes(tx, identities.values());
         const matches = matchBatch(await findIdentities(tx, identities));
         const claimed = new Map<string, SubscriptionInput>();
         const rejected = new Set<string>();
+        const blocked = new Set<string>();
         for (const input of rows) {
           if (!('fields' in input)) continue;
           const { fields } = input;
           const key = identityKey(fields);
-          if (claimed.has(key) || matches.reusableByIdentity.has(key) || matches.attempts.has(batchKey(key, fields))) continue;
+          if (claimed.has(key) || blocked.has(key) || matches.reusableByIdentity.has(key) ||
+              matches.attempts.has(batchKey(key, fields))) continue;
+          if (await hasBlOverlap(tx, fields)) { blocked.add(key); continue; }
           if (!allowed.has(fields.carrier)) { rejected.add(key); continue; }
           const row = await tx.oceanTrackingSubscription.create({ data: {
             shipmentKey: batchKey(key, fields), state: 'PENDING', number: fields.number, type: fields.type,
@@ -331,9 +330,9 @@ export class OceanSubscriptionWriter {
           } });
           claimed.set(key, { ...fields, localKey: row.id });
         }
-        return { matches, claimed, rejected };
+        return { matches, claimed, rejected, blocked };
       }, transactionOptions);
-      if (!claimed.size) return resultRows(rows, matches, rejected);
+      if (!claimed.size) return resultRows(rows, matches, rejected, blocked);
       let results: readonly BatchSubscriptionResult[];
       try { results = await this.provider.subscribeBatch([...claimed.values()]); }
       catch (error) {
@@ -345,7 +344,7 @@ export class OceanSubscriptionWriter {
           await this.db.oceanTrackingSubscription.updateMany({ where, data: { state: 'UNKNOWN' } });
         }
         if (!(error instanceof OceanProviderError)) throw error;
-        return resultRows(rows, matchBatch(await findIdentities(this.db, identities)), rejected);
+        return resultRows(rows, matchBatch(await findIdentities(this.db, identities)), rejected, blocked);
       }
       const byKey = new Map(results.map(result => [result.localKey, result]));
       for (const [key, { localKey }] of claimed) {
@@ -353,7 +352,7 @@ export class OceanSubscriptionWriter {
         matches.attempts.set(row.shipmentKey, row);
         if (row.state !== 'REJECTED') matches.reusableByIdentity.set(key, row);
       }
-      return resultRows(rows, matches, rejected);
+      return resultRows(rows, matches, rejected, blocked);
     }, () => this.results(rows));
   }
 

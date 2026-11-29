@@ -1,3 +1,4 @@
+import { getApiErrorField } from '../../lib/api-error';
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -52,16 +53,16 @@ interface CargoItemRow {
   id: string;
   trackingNumber: string;
   productName: string;
-  quantity: number | '';
-  length?: number | '';
-  width?: number | '';
-  height?: number | '';
-  volume?: number | '';
-  unitWeight?: number | '';
+  quantity: number | string;
+  length?: number | string;
+  width?: number | string;
+  height?: number | string;
+  volume?: number | string;
+  unitWeight?: number | string;
   receivableCurrency: CurrencyType;
-  receivableUnitPrice?: number | '';
+  receivableUnitPrice?: number | string;
   payableCurrency: CurrencyType;
-  payableUnitPrice?: number | '';
+  payableUnitPrice?: number | string;
 }
 
 interface FeeItemRow {
@@ -202,7 +203,7 @@ export default function InboundWorkbench() {
         setPhpRate(res.data.data.phpRate);
         setRateSource(res.data.data.source);
       }
-    } catch (e: any) {
+    } catch (e) {
       console.warn('获取当日实时汇率异常:', e);
       setRateSource('');
       toast.error('获取当日外汇汇率失败，请手动录入单票美金与比索汇率');
@@ -234,21 +235,18 @@ export default function InboundWorkbench() {
 
   // Dynamically load channels and sync origin location matching current orderType (SEA_LCL / AIR / SEA_FCL)
   useEffect(() => {
-    if (orderType === 'SEA_FCL') {
-      if (!ORIGIN_PORTS.includes(originWarehouse)) {
-        setOriginWarehouse(ORIGIN_PORTS[0] || '广州南沙港');
+    setOriginWarehouse((current) => {
+      if (orderType === 'SEA_FCL') {
+        return ORIGIN_PORTS.includes(current) ? current : (ORIGIN_PORTS[0] || '广州南沙港');
       }
-    } else {
-      if (ORIGIN_PORTS.includes(originWarehouse) || !originWarehouse) {
-        const defaultWh = originWarehouses.find((w) => w.isDefault);
-        if (defaultWh) {
-          setOriginWarehouse(defaultWh.shortName || defaultWh.name);
-        } else if (originWarehouses.length > 0) {
-          setOriginWarehouse(originWarehouses[0].shortName || originWarehouses[0].name);
-        }
-      }
-    }
+      if (current && !ORIGIN_PORTS.includes(current)) return current;
+      const warehouse = originWarehouses.find((w) => w.isDefault) ?? originWarehouses[0];
+      return warehouse ? warehouse.shortName || warehouse.name : current;
+    });
+  }, [orderType, originWarehouses]);
 
+  useEffect(() => {
+    let current = true;
     const targetCategory =
       orderType === 'AIR'
         ? 'AIR'
@@ -256,8 +254,8 @@ export default function InboundWorkbench() {
         ? 'FCL_BOOKING'
         : 'SEA_LCL';
 
-    channelV2Api.list({ category: targetCategory as any, isActive: true }).then((res) => {
-      if (res.data.data) {
+    channelV2Api.list({ category: targetCategory, isActive: true }).then((res) => {
+      if (current && res.data.data) {
         setChannels(res.data.data);
         const defaultCh = res.data.data.find((c) => c.isDefault);
         if (defaultCh) {
@@ -268,8 +266,11 @@ export default function InboundWorkbench() {
           setForwarderChannel('');
         }
       }
+    }).catch((error: unknown) => {
+      if (current) toast.error(getApiErrorField(error, 'error') || '加载渠道失败');
     });
-  }, [orderType, originWarehouses]);
+    return () => { current = false; };
+  }, [orderType]);
 
 
   const applyConsignee = (addr?: Partial<CustomerAddress> | null) => {
@@ -406,7 +407,7 @@ export default function InboundWorkbench() {
     }
   };
 
-  const updateItem = (id: string, field: keyof CargoItemRow, value: any) => {
+  const updateItem = <K extends keyof CargoItemRow>(id: string, field: K, value: CargoItemRow[K]) => {
     setItems((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
@@ -443,7 +444,7 @@ export default function InboundWorkbench() {
     setFees((prev) => prev.filter((f) => f.id !== id));
   };
 
-  const updateFee = (id: string, field: keyof FeeItemRow, value: any) => {
+  const updateFee = <K extends keyof FeeItemRow>(id: string, field: K, value: FeeItemRow[K]) => {
     setFees((prev) =>
       prev.map((fee) => (fee.id === id ? { ...fee, [field]: value } : fee))
     );
@@ -623,8 +624,8 @@ export default function InboundWorkbench() {
           });
         }
       }
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '创建预报运单失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '创建预报运单失败');
     } finally {
       setIsSubmitting(false);
     }
@@ -1099,7 +1100,7 @@ export default function InboundWorkbench() {
                 <div className="flex items-center">
                   <select
                     value={fclQuotationCurrency}
-                    onChange={(e) => setFclQuotationCurrency(e.target.value as any)}
+                    onChange={(e) => setFclQuotationCurrency(e.target.value as typeof fclQuotationCurrency)}
                     className="px-2.5 py-2 bg-slate-100 border border-r-0 border-slate-300 rounded-l-xl text-xs font-bold text-slate-700"
                   >
                     <option value="CNY">¥ 人民币</option>
@@ -1247,7 +1248,7 @@ export default function InboundWorkbench() {
                             <div className="flex gap-1">
                               <select
                                 value={item.receivableCurrency}
-                                onChange={(e) => updateItem(item.id, 'receivableCurrency', e.target.value)}
+                                onChange={(e) => updateItem(item.id, 'receivableCurrency', e.target.value as CurrencyType)}
                                 className="px-1.5 py-1 bg-slate-100 border border-slate-200 rounded text-xs"
                               >
                                 <option value="CNY">¥ CNY</option>
@@ -1268,7 +1269,7 @@ export default function InboundWorkbench() {
                             <div className="flex gap-1">
                               <select
                                 value={item.payableCurrency}
-                                onChange={(e) => updateItem(item.id, 'payableCurrency', e.target.value)}
+                                onChange={(e) => updateItem(item.id, 'payableCurrency', e.target.value as CurrencyType)}
                                 className="px-1.5 py-1 bg-slate-100 border border-slate-200 rounded text-xs"
                               >
                                 <option value="CNY">¥ CNY</option>
@@ -1443,7 +1444,7 @@ export default function InboundWorkbench() {
                   />
                   <select
                     value={fee.feeDirection}
-                    onChange={(e) => updateFee(fee.id, 'feeDirection', e.target.value)}
+                    onChange={(e) => updateFee(fee.id, 'feeDirection', e.target.value as FeeItemRow['feeDirection'])}
                     className="px-2.5 py-1.5 bg-white border border-slate-300 rounded font-semibold"
                   >
                     <option value="RECEIVABLE">+ 应收客户 (加价)</option>
@@ -1452,7 +1453,7 @@ export default function InboundWorkbench() {
                   <div className="flex items-center gap-1">
                     <select
                       value={fee.currency}
-                      onChange={(e) => updateFee(fee.id, 'currency', e.target.value)}
+                      onChange={(e) => updateFee(fee.id, 'currency', e.target.value as CurrencyType)}
                       className="px-2 py-1.5 bg-white border border-slate-300 rounded"
                     >
                       <option value="CNY">¥ CNY</option>

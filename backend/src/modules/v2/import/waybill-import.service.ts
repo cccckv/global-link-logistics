@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
-import { PrismaClient, ShipmentType, WaybillStatus, CurrencyType, FeeDirection, AttachmentType, AddressType } from '@prisma/client';
+import { Prisma, PrismaClient, ShipmentType, WaybillStatus, CurrencyType, FeeDirection, AttachmentType, AddressType } from '@prisma/client';
+import { assertContainerBinding } from '../waybill/container-binding';
 import { calculateWaybillFinancials } from '../waybill/waybill.service';
 import { exchangeRateService } from '../finance/exchange-rate.service';
 import { ImageExtractorService } from './image-extractor.service';
@@ -806,48 +807,48 @@ export class WaybillImportService {
       fees: g.fees,
     });
 
-    // 处理 FCL 集装箱关联 (Upsert 保证始终同步最新渠道、起运港与柜型)
-    let containerMasterId: string | undefined;
-    if (orderType === 'SEA_FCL' && g.containerNo) {
-      const contData = {
-        containerNo: g.containerNo,
-        containerType: g.containerType || undefined,
-        blNumber: g.blNumber,
-        carrier: g.carrier,
-        vesselVoyage: g.vesselVoyage,
-        originPort: g.originPort || undefined,
-        destinationPort: g.destinationPort || customer.destinationPort || undefined,
-        bookingChannel: g.bookingChannel,
-        customsChannel: g.customsChannel,
-        clearanceChannel: g.clearanceChannel,
-        loadingDate: g.loadingDate,
-        sailingDate: g.sailingDate,
-        eta: g.eta,
-      };
-
-      const cont = await prisma.containerMaster.upsert({
-        where: { containerNo: g.containerNo },
-        create: contData,
-        update: {
-          containerType: contData.containerType,
-          blNumber: contData.blNumber || undefined,
-          carrier: contData.carrier || undefined,
-          vesselVoyage: contData.vesselVoyage || undefined,
-          originPort: contData.originPort || undefined,
-          destinationPort: contData.destinationPort || undefined,
-          bookingChannel: contData.bookingChannel || undefined,
-          customsChannel: contData.customsChannel || undefined,
-          clearanceChannel: contData.clearanceChannel || undefined,
-          loadingDate: contData.loadingDate || undefined,
-          sailingDate: contData.sailingDate || undefined,
-          eta: contData.eta || undefined,
-        },
-      });
-      containerMasterId = cont.id;
-    }
-
-    // 写入数据库
     await prisma.$transaction(async (tx) => {
+      // 处理 FCL 集装箱关联 (Upsert 保证始终同步最新渠道、起运港与柜型)
+      let containerMasterId: string | undefined;
+      if (orderType === 'SEA_FCL' && g.containerNo) {
+        const contData = {
+          containerNo: g.containerNo,
+          containerType: g.containerType || undefined,
+          blNumber: g.blNumber,
+          carrier: g.carrier,
+          vesselVoyage: g.vesselVoyage,
+          originPort: g.originPort || undefined,
+          destinationPort: g.destinationPort || customer.destinationPort || undefined,
+          bookingChannel: g.bookingChannel,
+          customsChannel: g.customsChannel,
+          clearanceChannel: g.clearanceChannel,
+          loadingDate: g.loadingDate,
+          sailingDate: g.sailingDate,
+          eta: g.eta,
+        };
+
+        const cont = await tx.containerMaster.upsert({
+          where: { containerNo: g.containerNo },
+          create: contData,
+          update: {
+            containerType: contData.containerType,
+            blNumber: contData.blNumber || undefined,
+            carrier: contData.carrier || undefined,
+            vesselVoyage: contData.vesselVoyage || undefined,
+            originPort: contData.originPort || undefined,
+            destinationPort: contData.destinationPort || undefined,
+            bookingChannel: contData.bookingChannel || undefined,
+            customsChannel: contData.customsChannel || undefined,
+            clearanceChannel: contData.clearanceChannel || undefined,
+            loadingDate: contData.loadingDate || undefined,
+            sailingDate: contData.sailingDate || undefined,
+            eta: contData.eta || undefined,
+          },
+        });
+        await assertContainerBinding(tx, { containerId: cont.id, incoming: [{ orderType }] });
+        containerMasterId = cont.id;
+      }
+
       const isFcl = orderType === 'SEA_FCL';
       const finalOriginWarehouse = isFcl
         ? (g.originPort || g.originWarehouse || undefined)
@@ -933,7 +934,7 @@ export class WaybillImportService {
           })),
         });
       }
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 
     return waybillNo;
   }

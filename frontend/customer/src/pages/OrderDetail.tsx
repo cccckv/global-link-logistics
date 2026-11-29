@@ -120,7 +120,7 @@ const OrderDetail: React.FC = () => {
       .then(res => setRegularUsers(res.data.data.filter((u: ApiUser) => u.userRole === 'USER')))
       .catch(err => console.error('加载用户列表失败:', err))
       .finally(() => setIsLoadingUsers(false));
-  }, []);
+  }, [user.userRole]);
 
   useEffect(() => {
     if (!orderId || user.userRole !== 'ADMIN') {
@@ -1093,7 +1093,19 @@ const OrderDetail: React.FC = () => {
                       if (!orderId) return;
                       setSavingDecls(true);
                       try {
-                        const payload = editingDecls.map(({ _key, id: _id, _receivableCur, _payableCur, ...rest }) => rest);
+                        const payload = editingDecls.map((item) => ({
+                          trackingNumber: item.trackingNumber,
+                          productName: item.productName,
+                          quantity: item.quantity,
+                          length: item.length,
+                          width: item.width,
+                          height: item.height,
+                          weight: item.weight,
+                          cnyUnitPrice: item.cnyUnitPrice,
+                          phpUnitPrice: item.phpUnitPrice,
+                          channelUnitPricePhp: item.channelUnitPricePhp,
+                          channelUnitPriceCny: item.channelUnitPriceCny,
+                        }));
                         const { data } = await quickOrderApi.updateDeclarations(orderId, payload);
                          const mapped = (data as Array<QuickOrderDeclaration & { id: string }>).map((d, i) => ({
                            ...d,

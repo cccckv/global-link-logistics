@@ -1,12 +1,36 @@
+import type { User as AccountUser } from '../lib/api';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { Package, LogOut, User, Menu, X, Search, Zap, Users, List, Ship, Building2, Warehouse, RefreshCw, DollarSign, ClipboardList } from 'lucide-react';
+import { Package, LogOut, User, Menu, X, Search, Zap, Users, List, Ship, Building2, Warehouse, RefreshCw, DollarSign, type LucideIcon } from 'lucide-react';
 
 import { useEffect, useState } from 'react';
+
+type NavItemProps = {
+  readonly to: string;
+  readonly icon: LucideIcon;
+  readonly label: string;
+  readonly active: boolean;
+  readonly collapsed: boolean;
+};
+
+const NavItem = ({ to, icon: Icon, label, active, collapsed }: NavItemProps) => (
+  <Link
+    to={to}
+    className={`flex items-center space-x-3 px-4 py-3 rounded-lg ${
+      active
+        ? 'bg-primary text-white'
+        : 'text-gray-300 hover:bg-primary-dark/50 hover:text-white'
+    } ${collapsed ? 'justify-center' : ''}`}
+    title={collapsed ? label : ''}
+  >
+    <Icon className="w-5 h-5 flex-shrink-0" />
+    {!collapsed && <span>{label}</span>}
+  </Link>
+);
 
 export default function Sidebar() {
   const navigate = useNavigate();
   const location = useLocation();
-  const [user, setUser] = useState<any>(null);
+  const [user, setUser] = useState<AccountUser | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -71,21 +95,6 @@ export default function Sidebar() {
     return location.pathname === path;
   };
 
-  const NavItem = ({ to, icon: Icon, label }: { to: string; icon: any; label: string }) => (
-    <Link
-      to={to}
-      className={`flex items-center space-x-3 px-4 py-3 rounded-lg ${
-        isActive(to)
-          ? 'bg-primary text-white'
-          : 'text-gray-300 hover:bg-primary-dark/50 hover:text-white'
-      } ${collapsed ? 'justify-center' : ''}`}
-      title={collapsed ? label : ''}
-    >
-      <Icon className="w-5 h-5 flex-shrink-0" />
-      {!collapsed && <span>{label}</span>}
-    </Link>
-  );
-
   return (
     <>
       <button
@@ -136,33 +145,31 @@ export default function Sidebar() {
               <div className="px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-cyan-400">
                 客户自助查单中心
               </div>
-              <NavItem to="/customer/waybills" icon={Package} label="我的运单" />
-              <NavItem to="/customer/container-tracking" icon={Package} label="货柜位置查询" />
-              <NavItem to="/external-tracking" icon={Search} label="外部轨迹查询" />
-              <NavItem to="/vessel-position" icon={Ship} label="船舶船讯查询" />
+              <NavItem collapsed={collapsed} active={isActive("/customer/waybills")} to="/customer/waybills" icon={Package} label="运单全景调度与管理" />
+              <NavItem collapsed={collapsed} active={isActive("/external-tracking")} to="/external-tracking" icon={Search} label="外部轨迹查询" />
+              <NavItem collapsed={collapsed} active={isActive("/vessel-position")} to="/vessel-position" icon={Ship} label="船舶船讯查询" />
             </>
           ) : (
             <>
               <div className="px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-cyan-400">
                 全新物流中台 (V2)
               </div>
-              <NavItem to="/v2/inbound" icon={Zap} label="入库拼箱工作台" />
-              <NavItem to="/v2/waybills" icon={List} label="运单全景调度" />
-              <NavItem to="/v2/containers" icon={Ship} label="集装箱整柜跟踪" />
-              <NavItem to="/v2/containers/ocean-tracking" icon={ClipboardList} label="海运运单" />
-              <NavItem to="/v2/container-return" icon={RefreshCw} label="空箱还柜管理" />
-              <NavItem to="/v2/customers" icon={Users} label="客户档案与唛头" />
-              <NavItem to="/v2/channels" icon={Building2} label="渠道与服务商" />
-              <NavItem to="/v2/warehouses" icon={Warehouse} label="起运仓集货点" />
-              <NavItem to="/v2/finance" icon={DollarSign} label="财务核算与对账" />
+              <NavItem collapsed={collapsed} active={isActive("/v2/inbound")} to="/v2/inbound" icon={Zap} label="入库拼箱工作台" />
+              <NavItem collapsed={collapsed} active={isActive("/v2/waybills")} to="/v2/waybills" icon={List} label="运单全景调度" />
+              <NavItem collapsed={collapsed} active={isActive("/v2/containers")} to="/v2/containers" icon={Ship} label="集装箱跟踪" />
+              <NavItem collapsed={collapsed} active={isActive("/v2/container-return")} to="/v2/container-return" icon={RefreshCw} label="空箱还柜管理" />
+              <NavItem collapsed={collapsed} active={isActive("/v2/customers")} to="/v2/customers" icon={Users} label="客户档案与唛头" />
+              <NavItem collapsed={collapsed} active={isActive("/v2/channels")} to="/v2/channels" icon={Building2} label="渠道与服务商" />
+              <NavItem collapsed={collapsed} active={isActive("/v2/warehouses")} to="/v2/warehouses" icon={Warehouse} label="起运仓集货点" />
+              <NavItem collapsed={collapsed} active={isActive("/v2/finance")} to="/v2/finance" icon={DollarSign} label="财务核算与对账" />
 
               <div className="pt-3 pb-1 px-3 text-[11px] font-bold uppercase tracking-wider text-gray-400 border-t border-white/10 mt-3">
                 辅助工具 & 系统设置
               </div>
-              <NavItem to="/external-tracking" icon={Search} label="外部轨迹查询" />
-              <NavItem to="/vessel-position" icon={Ship} label="船舶船讯查询" />
+              <NavItem collapsed={collapsed} active={isActive("/external-tracking")} to="/external-tracking" icon={Search} label="外部轨迹查询" />
+              <NavItem collapsed={collapsed} active={isActive("/vessel-position")} to="/vessel-position" icon={Ship} label="船舶船讯查询" />
               {user?.userRole === 'ADMIN' && (
-                <NavItem to="/user-management" icon={Users} label="用户系统管理" />
+                <NavItem collapsed={collapsed} active={isActive("/user-management")} to="/user-management" icon={Users} label="用户系统管理" />
               )}
             </>
           )}

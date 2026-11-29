@@ -1,3 +1,4 @@
+import { getApiErrorField } from '../lib/api-error';
 import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { UserPlus, Smartphone, Lock, User, MessageSquare } from 'lucide-react';
@@ -44,8 +45,8 @@ export default function Register() {
       setCountdown(300);
       setError('');
       alert(`验证码已发送! 请查看后端控制台获取验证码\n(开发环境下验证码会输出到后端日志)`);
-    } catch (err: any) {
-      setError(err.response?.data?.error || '发送验证码失败');
+    } catch (err) {
+      setError(getApiErrorField(err, 'error') || '发送验证码失败');
     } finally {
       setLoading(false);
     }
@@ -95,8 +96,8 @@ export default function Register() {
         navigate('/external-tracking');
       }
       window.location.reload();
-    } catch (err: any) {
-      setError(err.response?.data?.error || '注册失败，请稍后重试');
+    } catch (err) {
+      setError(getApiErrorField(err, 'error') || '注册失败，请稍后重试');
     } finally {
       setLoading(false);
     }

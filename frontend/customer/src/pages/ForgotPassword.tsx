@@ -1,3 +1,4 @@
+import { getApiErrorField } from '../lib/api-error';
 import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { KeyRound, Smartphone, Lock, MessageSquare, CheckCircle } from 'lucide-react';
@@ -42,8 +43,8 @@ export default function ForgotPassword() {
       setCountdown(300);
       setError('');
       alert(`验证码已发送! 请查看后端控制台获取验证码\n(开发环境下验证码会输出到后端日志)`);
-    } catch (err: any) {
-      setError(err.response?.data?.error || '发送验证码失败');
+    } catch (err) {
+      setError(getApiErrorField(err, 'error') || '发送验证码失败');
     } finally {
       setLoading(false);
     }
@@ -86,8 +87,8 @@ export default function ForgotPassword() {
       
       alert('密码重置成功！');
       navigate('/login');
-    } catch (err: any) {
-      setError(err.response?.data?.error || '密码重置失败');
+    } catch (err) {
+      setError(getApiErrorField(err, 'error') || '密码重置失败');
     } finally {
       setLoading(false);
     }

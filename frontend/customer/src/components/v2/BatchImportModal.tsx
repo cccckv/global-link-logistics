@@ -192,8 +192,8 @@ export const BatchImportModal: React.FC<BatchImportModalProps> = ({
           duration: 6000,
         });
       }
-    } catch (err: any) {
-      setErrorMessage(err.message || '网络请求失败，请稍后重试');
+    } catch (err) {
+      setErrorMessage((err instanceof Error ? err.message : undefined) || '网络请求失败，请稍后重试');
     } finally {
       setIsUploading(false);
     }

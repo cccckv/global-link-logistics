@@ -107,11 +107,11 @@ export function BatchTrackingImport({ directory, storageKey, onClose, onSuccess 
   return (
     <section aria-labelledby="batch-ocean-tracking" className="min-w-0 space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-bold" id="batch-ocean-tracking" ref={heading} tabIndex={-1}>批量新增运单</h2>
+        <h2 className="font-bold" id="batch-ocean-tracking" ref={heading} tabIndex={-1}>批量导入订阅</h2>
         {preparingWorkbook && job.entries ? (
           <button type="button" className={`${buttonClass} min-h-11`} onClick={returnToResults}>返回导入结果</button>
         ) : (
-          <button type="button" className={`${buttonClass} min-h-11`} disabled={job.busy !== null} onClick={onClose}>返回运单列表</button>
+          <button type="button" className={`${buttonClass} min-h-11`} disabled={job.busy !== null} onClick={onClose}>返回订阅列表</button>
         )}
       </header>
       {job.error ? <p role="alert" className="text-sm text-red-700">{job.error}</p> : stage === 'results' && job.entries ? (

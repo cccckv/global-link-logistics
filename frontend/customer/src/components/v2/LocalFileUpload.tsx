@@ -1,3 +1,4 @@
+import { getApiErrorField } from '../../lib/api-error';
 import React, { useState, useRef } from 'react';
 import { toast } from 'sonner';
 import {
@@ -98,8 +99,8 @@ export const LocalFileUpload: React.FC<LocalFileUploadProps> = ({
         } else {
           toast.error('上传失败，请重试');
         }
-      } catch (err: any) {
-        toast.error(err.response?.data?.error || '本地文件上传失败');
+      } catch (err) {
+        toast.error(getApiErrorField(err, 'error') || '本地文件上传失败');
       } finally {
         setIsUploading(false);
       }
@@ -246,8 +247,8 @@ export const LocalFileUpload: React.FC<LocalFileUploadProps> = ({
                         src={file.url}
                         alt={file.name}
                         className="w-full h-full object-cover"
-                        onError={(e: any) => {
-                          e.target.style.display = 'none';
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
                         }}
                       />
                     ) : isPdf(file.url) ? (
@@ -351,8 +352,8 @@ export const LocalFileUpload: React.FC<LocalFileUploadProps> = ({
                       src={value}
                       alt="preview"
                       className="w-full h-full object-cover"
-                      onError={(e: any) => {
-                        e.target.style.display = 'none';
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
                       }}
                     />
                   </div>

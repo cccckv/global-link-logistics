@@ -296,7 +296,7 @@ model ContainerMaster {
   blNumber           String?         // 提单号 (B/L)
   carrier            String?         // 船司 (如中远海运/万海/马士基)
   vesselVoyage       String?         // 船名/航次
-  mmsi               String?         // 船舶 MMSI 识别码 (用于船讯网 AIS 联动)
+  mmsi               String?         // 船舶 MMSI 识别码 (可作扩展识别信息；当前地图不依赖 AIS 实时船位)
   imo                String?         // 船舶 IMO 编号
   
   // 航线与港口
@@ -445,3 +445,16 @@ model OriginWarehouse {
 ```
 
 
+
+
+## 12. 海运跟踪快照、通知与日期来源
+
+海运跟踪采用“官方接口 -> 本地快照 -> 页面读取”的模式，页面不直接依赖第三方实时响应。
+
+- `OceanTrackingSubscription.detail`：官方详情接口返回的完整 JSON 快照，作为事件、船期、柜型及官方日期的原始留档；不应把前端展示字段反向当成新的事实来源。
+- `OceanTrackingSubscription.sourceUpdated`：第三方数据更新时间。同步写入前比较该值，旧快照不能覆盖新快照。
+- `OceanTrackingSubscription.position` / `positionTime`：位置接口缓存字段；当前产品地图是本地真实底图、已核实港点和起讫航线示意，不把这些字段解释为实时 AIS 航迹。
+- `OceanTrackingNotice.payload` / `appliedAt`：保存完整通知原文及处理时间。通知只触发后台重新拉取官方详情，不直接信任通知中的业务字段。
+- `ContainerTransportVersion`：保存柜号、船司代码、提单号组成的运输身份版本，运单和订阅必须绑定到正确版本，避免换单或换航次串轨迹。
+- `ContainerMaster.sailingDate` / `eta` / `actualArrivalDate`：由官方详情同步回填 ETD、未到港 ETA 和已到港 ATA，不保留业务员手工覆盖值。ATA 来源固定为官方详情顶层 `ata`；官方未返回 ATA 时不清空已有值，不得把 `clearanceDate` 冒充 ATA。`clearanceDate` 仍表示本地清关/提柜送达时间。
+- 目的港匹配：下单阶段只确认 `Waybill.destinationCountry`；货柜绑定后优先从货柜/官方数据匹配 `ContainerMaster.destinationPort`，匹配失败才使用业务员人工补充。

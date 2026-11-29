@@ -23,7 +23,6 @@ import ContainerReturnManagement from './pages/v2/ContainerReturnManagement';
 import CustomerManagement from './pages/v2/CustomerManagement';
 import ChannelManagement from './pages/v2/ChannelManagement';
 import OriginWarehouseManagement from './pages/v2/OriginWarehouseManagement';
-import CustomerContainerLookup from './pages/customer/CustomerContainerLookup';
 import CustomerWaybillList from './pages/customer/CustomerWaybillList';
 import CustomerWaybillDetail from './pages/customer/CustomerWaybillDetail';
 import FinanceWorkbench from './pages/v2/FinanceWorkbench';
@@ -58,10 +57,6 @@ export default function App() {
               </ProtectedRoute>
             }
           />
-
-          <Route path="/customer/container-tracking" element={
-            <ProtectedRoute><CustomerContainerLookup /></ProtectedRoute>
-          } />
 
           {/* 公共辅助工具 */}
           <Route

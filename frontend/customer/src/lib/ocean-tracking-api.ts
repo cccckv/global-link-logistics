@@ -12,6 +12,35 @@ export const oceanTrackingTypes = {
 
 export type OceanTrackingType = keyof typeof oceanTrackingTypes;
 
+const transportIdentityFields = ['carrierCode', 'billOfLading', 'actualContainerNo'] as const;
+const autoSubscriptionStates = ['NOT_REGISTERED', 'PENDING', 'SUBMITTING', 'UNKNOWN', 'REJECTED', 'CANCELLED', 'DETAIL_PENDING'] as const;
+
+function summaryEvent(value: unknown) {
+  if (value === null) return null;
+  const event = object(value);
+  return { status: requiredText(event.status), time: requiredText(event.time), location: text(event.location) };
+}
+
+function autoSubscriptionSummary(value: unknown) {
+  if (value === null) return null;
+  const summary = object(value);
+  if (summary.status === 'MISSING_FIELDS') {
+    const missingFields = array(summary.missingFields).map(value => {
+      const field = transportIdentityFields.find(field => field === value);
+      if (!field) throw new OceanTrackingResponseError();
+      return field;
+    });
+    if (!missingFields.length) throw new OceanTrackingResponseError();
+    return { status: summary.status, missingFields } as const;
+  }
+  if (summary.status === 'READY') return { status: summary.status, latest: summaryEvent(summary.latest) } as const;
+  const status = autoSubscriptionStates.find(status => status === summary.status);
+  if (!status) throw new OceanTrackingResponseError();
+  return { status } as const;
+}
+
+export type StaffAutoSubscription = NonNullable<ReturnType<typeof autoSubscriptionSummary>>;
+
 export type OceanCarrier = { readonly code: string; readonly name: string };
 
 type WorkbookField = 'type' | 'number' | 'carrier' | 'specifiedContainer' | 'serviceType' | 'includeHistory';
@@ -53,6 +82,16 @@ export type CreateOceanTracking = {
   readonly carrier: string;
   readonly containerId?: string;
   readonly specifiedContainer?: string;
+};
+
+export type CustomerWaybillContainer = {
+  readonly containerNo: string;
+  readonly latest: {
+    readonly status: string;
+    readonly location: string;
+    readonly time: string;
+    readonly timeKind: 'actual' | 'unknown';
+  } | null;
 };
 
 export type OceanTrackingPosition = {
@@ -270,6 +309,18 @@ export function oceanImportErrorMessage(error: unknown): string {
 }
 
 export const oceanTrackingApi = {
+  async customerWaybillContainer(id: string, signal: AbortSignal): Promise<CustomerWaybillContainer | null> {
+    const { data } = await v2Api.get<unknown>(`/ocean-tracking/customer/waybills/${encodeURIComponent(id)}/container`, { signal });
+    const value = object(data).data;
+    if (value === null) return null;
+    const { containerNo, latest } = object(value);
+    if (latest === null) return { containerNo: requiredText(containerNo), latest: null };
+    const { status, location, time, timeKind } = object(latest);
+    if (timeKind !== 'actual' && timeKind !== 'unknown') throw new OceanTrackingResponseError();
+    return { containerNo: requiredText(containerNo), latest: {
+      status: requiredText(status), location: requiredText(location), time: requiredText(time), timeKind,
+    } };
+  },
   async carriers(signal: AbortSignal): Promise<readonly OceanCarrier[]> {
     const { data } = await v2Api.get<unknown>('/ocean-tracking/carriers', { signal });
     const carriers = new Map<string, OceanCarrier>();
@@ -299,7 +350,19 @@ export const oceanTrackingApi = {
   },
   submitImport: (rows: readonly OceanImportRow[], signal: AbortSignal) => postImport('submit', rows, signal),
   importResults: (rows: readonly OceanImportRow[], signal: AbortSignal) => postImport('results', rows, signal),
-  async orders(filters: { readonly number: string; readonly containerNo: string; readonly page: number; readonly containerId?: string }, signal: AbortSignal) {
+  async containerSummaries(containerIds: string[], signal: AbortSignal) {
+    const { data } = await v2Api.post<unknown>('/ocean-tracking/containers/summary', { containerIds }, { signal });
+    return new Map(array(object(data).data).map(value => {
+      const row = object(value);
+      if (typeof row.hasSubscription !== 'boolean') throw new OceanTrackingResponseError();
+      return [requiredText(row.containerId), {
+        hasSubscription: row.hasSubscription,
+        latest: summaryEvent(row.latest),
+        autoSubscription: autoSubscriptionSummary(row.autoSubscription),
+      }] as const;
+    }));
+  },
+  async orders(filters: { readonly number: string; readonly containerNo: string; readonly page: number; readonly unlinked?: boolean; readonly containerId?: string }, signal: AbortSignal) {
     const { data } = await v2Api.get<unknown>('/ocean-tracking/orders', { params: filters, signal });
     const result = object(object(data).data);
     if (typeof result.total !== 'number' || typeof result.limit !== 'number' || result.limit < 1) {

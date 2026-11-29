@@ -128,6 +128,16 @@ export interface WaybillAttachment {
   uploadedAt: string;
 }
 
+export type ContainerReturnStatus = 'UNFINISHED' | 'PENDING' | 'RETURNING' | 'COMPLETED';
+
+type ContainerReturnUpdate = {
+  readonly returnStatus?: ContainerReturnStatus;
+  readonly returnAppointmentDate?: string | null;
+  readonly actualReturnDate?: string | null;
+  readonly hasExtraCharge?: boolean;
+  readonly extraChargeReason?: string | null;
+};
+
 export interface ContainerMaster {
   id: string;
   containerNo: string;
@@ -150,10 +160,17 @@ export interface ContainerMaster {
   loadingDate?: string;
   sailingDate?: string;
   eta?: string;
+  actualArrivalDate?: string;
   clearanceDate?: string;
   totalShippingDays?: number;
   inspectStatus?: string;
   status: ContainerStatus;
+  returnStatus: ContainerReturnStatus;
+  returnAppointmentDate: string | null;
+  actualReturnDate: string | null;
+  hasExtraCharge: boolean;
+  extraChargeReason: string | null;
+  updatedAt: string;
   note?: string;
   createdAt: string;
   fees?: Array<{
@@ -187,6 +204,7 @@ export interface ContainerMaster {
 }
 
 export interface Waybill {
+  inspectStatus?: string;
   id: string;
   waybillNo: string;
   orderType: ShipmentType;
@@ -302,6 +320,18 @@ export const customerV2Api = {
     v2Api.delete<{ success: boolean; message: string }>(`/customers/${id}`),
 };
 
+type WaybillCreateInput = Pick<Waybill, 'orderType' | 'userMark' | 'destinationCountry' | 'items'> &
+  Partial<Omit<Waybill, 'id' | 'fees'>> & {
+    readonly saveToAddressBook?: boolean;
+    readonly fees?: readonly (Pick<WaybillFee, 'feeName' | 'feeDirection' | 'amount'> & Partial<WaybillFee>)[];
+  };
+
+type WaybillUpdateInput = Partial<Omit<Waybill, 'id'>>;
+
+type ContainerFee = NonNullable<ContainerMaster['fees']>[number];
+type ContainerFeeInput = Pick<ContainerFee, 'feeSubject' | 'amount' | 'currency'> &
+  Partial<Pick<ContainerFee, 'feeDirection' | 'exchangeRate' | 'note'>>;
+
 export const waybillV2Api = {
   list: (params?: {
     orderType?: ShipmentType;
@@ -334,11 +364,17 @@ export const waybillV2Api = {
   getById: (id: string) =>
     v2Api.get<{ success: boolean; data: Waybill }>(`/waybills/${id}`),
 
-  create: (data: any) =>
+  create: (data: WaybillCreateInput) =>
     v2Api.post<{ success: boolean; data: Waybill }>('/waybills', data),
 
-  update: (id: string, data: any) =>
+  update: (id: string, data: WaybillUpdateInput) =>
     v2Api.post<{ success: boolean; data: Waybill }>(`/waybills/${id}/update`, data),
+
+  rollback: (id: string, data: { readonly status: WaybillStatus; readonly confirmSharedRollback?: true }) =>
+    v2Api.post<{ success: boolean; data: Waybill }>(`/waybills/${id}/update`, data),
+
+  assignFclContainer: (id: string, data: { containerId?: string; containerNo?: string; readonly carrier?: string; blNumber?: string; loadingDate?: string; inboundDate?: string; status?: WaybillStatus; expressNo?: string; items?: readonly WaybillItem[]; originPort?: string; destinationPort?: string }) =>
+    v2Api.post<{ success: boolean; data: Waybill }>(`/waybills/${id}/assign-fcl-container`, data),
 
   batchAssignContainer: (data: { waybillIds: string[]; containerId: string; loadingDate?: string }) =>
     v2Api.post<{ success: boolean; updatedCount: number }>('/waybills/batch-assign-container', data),
@@ -365,13 +401,13 @@ export const waybillV2Api = {
     startDate?: string;
     endDate?: string;
   }) => {
-    const response = await v2Api.post('/waybills/export', data, {
+    const response = await v2Api.post<Blob>('/waybills/export', data, {
       responseType: 'blob',
     });
 
     let filename = `运单调度明细列表_${new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }).replace(/\//g, '')}.xlsx`;
-    const disposition = (response.headers as any)?.['content-disposition'];
-    if (disposition) {
+    const disposition = response.headers['content-disposition'];
+    if (typeof disposition === 'string') {
       const match = disposition.match(/filename\*=UTF-8''([^;]+)/i) || disposition.match(/filename="?([^";]+)"?/i);
       if (match && match[1]) {
         try {
@@ -382,7 +418,7 @@ export const waybillV2Api = {
       }
     }
 
-    const blob = new Blob([response.data as any], {
+    const blob = new Blob([response.data], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
     const url = window.URL.createObjectURL(blob);
@@ -403,6 +439,8 @@ export const containerV2Api = {
     originPort?: string;
     destinationPort?: string;
     missingBookingFee?: string;
+    returnStatus?: ContainerReturnStatus;
+    hasExtraCharge?: 'true' | 'false';
     page?: number;
     limit?: number;
   }) =>
@@ -422,13 +460,13 @@ export const containerV2Api = {
   update: (id: string, data: Partial<ContainerMaster>) =>
     v2Api.post<{ success: boolean; data: ContainerMaster }>(`/containers/${id}/update`, data),
 
-  addFee: (containerId: string, fee: any) =>
-    v2Api.post<{ success: boolean; data: any }>(`/containers/${containerId}/fees`, fee),
+  addFee: (containerId: string, fee: ContainerFeeInput) =>
+    v2Api.post<{ success: boolean; data: ContainerFee }>(`/containers/${containerId}/fees`, fee),
 
   deleteFee: (feeId: string) =>
     v2Api.delete<{ success: boolean; message: string }>(`/containers/fees/${feeId}`),
 
-  updateReturnStatus: (id: string, data: any) =>
+  updateReturnStatus: (id: string, data: ContainerReturnUpdate) =>
     v2Api.patch<{ success: boolean; data: ContainerMaster }>(`/containers/${id}/return-status`, data),
 
   delete: (id: string) =>

@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import { getApiErrorField } from '../../lib/api-error';
+import React, { useState, useEffect, useCallback } from 'react';
 import { toast } from 'sonner';
 import {
   Plus,
@@ -22,6 +23,7 @@ export default function OriginWarehouseManagement() {
   const [warehouses, setWarehouses] = useState<OriginWarehouse[]>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
   const [filterActive, setFilterActive] = useState<string>('all');
 
   // Modal State
@@ -44,31 +46,33 @@ export default function OriginWarehouseManagement() {
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const loadWarehouses = async () => {
+  const loadWarehouses = useCallback(async () => {
     setLoading(true);
     try {
       const activeParam = filterActive === 'all' ? undefined : filterActive === 'true';
       const res = await originWarehouseV2Api.list({
         isActive: activeParam,
-        search: search.trim() || undefined,
+        search: appliedSearch.trim() || undefined,
       });
       if (res.data.success) {
         setWarehouses(res.data.data);
       }
-    } catch (err: any) {
+    } catch {
       toast.error('加载起运仓数据失败');
     } finally {
       setLoading(false);
     }
-  };
+  }, [filterActive, appliedSearch]);
 
   useEffect(() => {
-    loadWarehouses();
-  }, [filterActive]);
+    void loadWarehouses();
+  }, [loadWarehouses]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    loadWarehouses();
+    const nextSearch = search.trim();
+    setAppliedSearch(nextSearch);
+    if (nextSearch === appliedSearch) void loadWarehouses();
   };
 
   const handleOpenCreateModal = () => {
@@ -154,8 +158,8 @@ export default function OriginWarehouseManagement() {
 
       setIsModalOpen(false);
       loadWarehouses();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '保存起运仓失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '保存起运仓失败');
     } finally {
       setSubmitting(false);
     }
@@ -167,8 +171,8 @@ export default function OriginWarehouseManagement() {
       await originWarehouseV2Api.setDefault(w.id);
       toast.success(`已将【${w.name}】设为系统默认起运仓`);
       loadWarehouses();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '设置默认仓失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '设置默认仓失败');
     }
   };
 
@@ -180,8 +184,8 @@ export default function OriginWarehouseManagement() {
       await originWarehouseV2Api.delete(w.id);
       toast.success(`起运仓【${w.name}】已成功删除`);
       loadWarehouses();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '删除起运仓失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '删除起运仓失败');
     }
   };
 

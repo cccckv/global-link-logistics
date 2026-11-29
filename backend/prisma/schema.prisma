@@ -457,6 +457,8 @@ model Waybill {
   // 关联物理集装箱 (海运拼箱为 N:1 挂载；整柜为 1:1 绑定)
   containerId        String?
   containerMaster    ContainerMaster?  @relation("ContainerWaybills", fields: [containerId], references: [id])
+  containerTransportVersionId String?
+  containerTransportVersion   ContainerTransportVersion? @relation(fields: [containerTransportVersionId, containerId], references: [id, containerId], onDelete: Restrict)
 
   // 财务汇总缓存
   totalPieces        Int               @default(0)
@@ -492,6 +494,7 @@ model Waybill {
   @@index([orderType, status, createdAt(sort: Desc)])
   @@index([userMark])
   @@index([containerId])
+  @@index([containerTransportVersionId])
 }
 
 enum ShipmentType {
@@ -630,6 +633,7 @@ model OceanTrackingSubscription {
   reconcileAfter DateTime?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
+  autoSubscriptionClaims ContainerAutoSubscriptionClaim[]
 
   @@index([containerId])
 }
@@ -637,6 +641,7 @@ model OceanTrackingSubscription {
 model OceanTrackingNotice {
   key        String   @id
   billId     String
+  payload    Json?
   receivedAt DateTime @default(now())
   appliedAt  DateTime?
 
@@ -673,7 +678,8 @@ model ContainerMaster {
   // 时间节点
   loadingDate        DateTime?       // 装柜时间
   sailingDate        DateTime?       // 开船时间 (ETD)
-  eta                DateTime?       // 预计到港时间 (ETA)
+  eta                DateTime?       // 官方预计到港时间 (ETA)
+  actualArrivalDate  DateTime?       // 官方实际到港时间 (ATA)
   clearanceDate      DateTime?       // 清关送达时间
   totalShippingDays  Int?            // 总航运天数
   inspectStatus      String?         // 查验状态
@@ -693,11 +699,72 @@ model ContainerMaster {
   updatedAt          DateTime        @updatedAt
 
   waybills           Waybill[]       @relation("ContainerWaybills")
+  transportVersions  ContainerTransportVersion[]
   fees               ContainerFee[]
   attachments        ContainerAttachment[]
 
   @@index([containerNo])
   @@index([status])
+}
+
+enum AutoSubscriptionSource {
+  CONTAINER_SAVE
+  WAYBILL_BIND
+  BATCH_WAYBILL_BIND
+}
+
+enum AutoSubscriptionClaimState {
+  PENDING
+  SUBMITTING
+  SUBSCRIBED
+  UNKNOWN
+  REJECTED
+  CANCELLED
+}
+
+model ContainerTransportVersion {
+  id                    String   @id @default(uuid())
+  containerId           String
+  version               Int
+  actualContainerNo     String?
+  carrierCode           String?
+  billOfLading          String?
+  identitySealedAt      DateTime?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  container             ContainerMaster @relation(fields: [containerId], references: [id], onDelete: Restrict)
+  waybills              Waybill[]
+  autoSubscriptionClaim ContainerAutoSubscriptionClaim?
+
+  @@unique([containerId, version])
+  @@unique([id, containerId])
+  @@unique([id, carrierCode, billOfLading, actualContainerNo])
+  @@unique([carrierCode, billOfLading, actualContainerNo])
+  @@index([actualContainerNo])
+}
+
+model ContainerAutoSubscriptionClaim {
+  id                    String                     @id @default(uuid())
+  transportVersionId    String
+  carrierCode           String
+  billOfLading          String
+  actualContainerNo     String
+  authorizedSource      AutoSubscriptionSource
+  authorizedById        String
+  authorizedRole        UserRoleEnum
+  state                 AutoSubscriptionClaimState @default(PENDING)
+  subscriptionId        String?
+  createdAt             DateTime                   @default(now())
+  updatedAt             DateTime                   @updatedAt
+
+  transportVersion      ContainerTransportVersion @relation(fields: [transportVersionId, carrierCode, billOfLading, actualContainerNo], references: [id, carrierCode, billOfLading, actualContainerNo], onDelete: Restrict)
+  subscription          OceanTrackingSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+
+  @@unique([carrierCode, billOfLading, actualContainerNo])
+  @@unique([transportVersionId, carrierCode, billOfLading, actualContainerNo])
+  @@index([state, createdAt])
+  @@index([subscriptionId])
 }
 
 enum ContainerStatus {

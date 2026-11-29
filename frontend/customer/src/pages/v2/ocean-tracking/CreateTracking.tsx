@@ -112,7 +112,7 @@ export function CreateTracking({ container, directory, onClose, onCreated }: {
 
   return (
     <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5" aria-labelledby="create-ocean-tracking">
-      <h2 className="font-bold" id="create-ocean-tracking" ref={heading} tabIndex={-1}>新增运单</h2>
+      <h2 className="font-bold" id="create-ocean-tracking" ref={heading} tabIndex={-1}>新增订阅</h2>
       <CarrierDirectoryNotice directory={directory} />
       <form onSubmit={submit} className="space-y-4">
         <fieldset disabled={pending || Boolean(uncertainKey)} className="grid min-w-0 gap-4 sm:grid-cols-2">
@@ -149,7 +149,7 @@ export function CreateTracking({ container, directory, onClose, onCreated }: {
               {pending ? '正在查询…' : '查询该运输任务'}
             </button>
           ) : (
-            <button type="submit" className={primaryClass} disabled={pending || !carrier}>{pending ? '正在提交…' : '提交运单'}</button>
+            <button type="submit" className={primaryClass} disabled={pending || !carrier}>{pending ? '正在提交…' : '提交订阅'}</button>
           )}
           <button type="button" className={buttonClass} disabled={pending} onClick={onClose}>{uncertainKey ? '关闭' : '取消'}</button>
         </div>

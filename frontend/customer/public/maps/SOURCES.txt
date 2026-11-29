@@ -1,0 +1,13 @@
+Natural Earth 1:50m Land geographic dataset
+==========================================
+Official layer/download: https://www.naturalearthdata.com/downloads/50m-physical-vectors/50m-land/
+Archive fetched directly: https://naturalearth.s3.amazonaws.com/50m_physical/ne_50m_land.zip
+Embedded ne_50m_land.VERSION.txt: 4.1.0
+Official terms page: https://www.naturalearthdata.com/about/terms-of-use/; source is public domain (attribution appreciated).
+Archive bytes: 457183
+Archive SHA-256: 0b8e670cf80dce9cbebe2a193bc44ba5602758c22e1fa603980553646d7ff162
+Raw shapefile SHA-256: 140d1419f7ace66bf0ea8ceb068cab544d413170f4e8c48e0a11bde6c978b319
+Generated output: frontend/customer/public/maps/ne-50m-land.svg
+Generated SVG bytes: 934012
+Generated SVG SHA-256: b22a0106b828bf50f9023ce84a5ae469f500100d7e1eba476454b7eafc8ad13a
+Generator: frontend/customer/scripts/generate-ocean-land.py (Python standard library only; archive digest and embedded version pinned).

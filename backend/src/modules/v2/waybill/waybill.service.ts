@@ -1,6 +1,12 @@
+import { containerStage, LifecycleError, lifecycleStatus, seaOrder, transitionDirection, validateForward } from '../lifecycle-policy';
+import { lockLifecycleContainers, lockLifecycleWaybill, rollbackWaybill } from '../lifecycle-storage';
 import { PrismaClient, ShipmentType, WaybillStatus, CurrencyType, FeeDirection, AttachmentType } from '@prisma/client';
 import { CustomerV2Service } from '../customer/customer.service';
 import { convertAmountToCny } from '../import/dictionary-validator.service';
+import { saveTransportVersion, readLockedTransportContainer, normalizeOceanIdentifier } from '../../ocean-tracking/transport-storage';
+import { assertContainerBinding } from './container-binding';
+import type { Prisma } from '@prisma/client';
+import { withEffectiveWaybillFinancials } from '../finance/effective-financials';
 
 const prisma = new PrismaClient();
 const customerService = new CustomerV2Service();
@@ -305,6 +311,47 @@ export function calculateWaybillFinancials(params: CalculateFinancialsParams) {
   };
 }
 
+export type UpdateWaybillInput = Partial<CreateWaybillInput> & {
+    status?: WaybillStatus;
+    confirmSharedRollback?: boolean;
+    containerId?: string | null;
+    loadingDate?: Date | string;
+    sailingDate?: Date | string;
+    eta?: Date | string;
+    clearanceDate?: Date | string;
+    signedDate?: Date | string;
+    inboundDate?: Date | string;
+    inspectStatus?: string;};
+
+const waybillUpdateRelations = {
+  items: { orderBy: { itemIndex: 'asc' } },
+  fees: { orderBy: { createdAt: 'asc' } },
+  attachments: { orderBy: { uploadedAt: 'desc' } },
+  containerMaster: true,
+} satisfies Prisma.WaybillInclude;
+
+type UpdatedWaybill = Prisma.WaybillGetPayload<{ include: typeof waybillUpdateRelations }>;
+
+async function advanceWaybill(tx: Prisma.TransactionClient, waybill: UpdatedWaybill, target: WaybillStatus): Promise<UpdatedWaybill> {
+  let container = waybill.containerMaster;
+  await validateForward(tx, target, { waybill, container });
+  const data: Prisma.WaybillUncheckedUpdateInput = { status: target };
+  if (container && seaOrder(waybill.orderType)) {
+    if (target === 'IN_TRANSIT' && container.sailingDate) data.sailingDate = container.sailingDate;
+    if (target === 'DISPATCHING') data.clearanceDate = container.clearanceDate;
+  }
+  const fields = await tx.waybill.update({ where: { id: waybill.id }, data });
+  if (container && seaOrder(waybill.orderType)) {
+    const status = target === 'IN_TRANSIT' ? 'SAILING' : target === 'CUSTOMS' ? 'CUSTOMS' : target === 'DISPATCHING' ? 'DISPATCHING' : undefined;
+    if (status !== undefined && (containerStage[container.status] < containerStage[status] || (status === 'CUSTOMS' && container.status !== 'CUSTOMS'))) {
+      container = await tx.containerMaster.update({ where: { id: container.id }, data: { status, sailingDate: fields.sailingDate ?? container.sailingDate } });
+    } else if (target === 'DELIVERED' && !await tx.waybill.count({ where: { containerId: container.id, status: { not: 'DELIVERED' } } })) {
+      container = await tx.containerMaster.update({ where: { id: container.id }, data: { status: 'COMPLETED' } });
+    }
+  }
+  return { ...waybill, ...fields, containerMaster: container };
+}
+
 export class WaybillV2Service {
   async createWaybill(data: CreateWaybillInput) {
     const waybillNo = generateWaybillNo(data.orderType);
@@ -408,7 +455,7 @@ export class WaybillV2Service {
       fees: feesToCreate,
     });
 
-    const initialStatus: WaybillStatus = data.inboundDate ? 'INBOUND' : 'DRAFT';
+    const initialStatus: WaybillStatus = 'DRAFT';
 
     const createdWaybill = await prisma.waybill.create({
       data: {
@@ -681,7 +728,7 @@ export class WaybillV2Service {
         include: {
           items: { orderBy: { itemIndex: 'asc' } },
           fees: true,
-          containerMaster: true,
+          containerMaster: { include: { fees: true } },
           customer: true,
         },
       }),
@@ -721,7 +768,7 @@ export class WaybillV2Service {
     countsMap.ALL = allCount;
 
     return {
-      data: waybills,
+      data: waybills.map(withEffectiveWaybillFinancials),
       pagination: {
         total,
         page: pageNum,
@@ -733,7 +780,7 @@ export class WaybillV2Service {
   }
 
   async getWaybillById(id: string) {
-    return prisma.waybill.findUnique({
+    const waybill = await prisma.waybill.findUnique({
       where: { id },
       include: {
         items: { orderBy: { itemIndex: 'asc' } },
@@ -753,21 +800,31 @@ export class WaybillV2Service {
         },
       },
     });
+    return waybill ? withEffectiveWaybillFinancials(waybill) : null;
   }
 
-  async updateWaybill(id: string, data: Partial<CreateWaybillInput> & {
-    status?: WaybillStatus;
-    containerId?: string;
-    loadingDate?: Date | string;
-    sailingDate?: Date | string;
-    eta?: Date | string;
-    clearanceDate?: Date | string;
-    signedDate?: Date | string;
-    inboundDate?: Date | string;
-    inspectStatus?: string;
+  async updateWaybill(id: string, data: UpdateWaybillInput, actor?: { subscriptionActorId?: string; role?: string }) {
+    return prisma.$transaction(tx => this.persistWaybillUpdate(tx, { id, data, actor }));
+  }
+
+  private async persistWaybillUpdate(tx: Prisma.TransactionClient, operation: {
+    readonly id: string; readonly data: UpdateWaybillInput; readonly actor?: { subscriptionActorId?: string; role?: string };
   }) {
-    const { items, ...rest } = data;
+    const { id, data, actor } = operation;
+    const { items, containerId, status, confirmSharedRollback, ...rest } = data;
+    const requested = status === undefined ? undefined : lifecycleStatus(status);
+    const existingWb = await lockLifecycleWaybill(tx, { id, targetContainerId: containerId });
+    const direction = requested === undefined ? 'same' : transitionDirection(existingWb.status, requested);
+    if (requested !== undefined && direction === 'backward') {
+      if (actor?.role !== 'ADMIN' && actor?.role !== 'SALES') {
+        throw new LifecycleError('LIFECYCLE_ROLLBACK_FORBIDDEN', 'Only administrators and sales may roll back a waybill', 403);
+      }
+      await rollbackWaybill(tx, { waybill: existingWb, target: requested, confirmSharedRollback });
+      return tx.waybill.findUniqueOrThrow({ where: { id }, include: waybillUpdateRelations });
+    }
     const updateData: any = { ...rest };
+    delete updateData.containerTransportVersionId;
+    const target = typeof containerId === 'string' ? await readLockedTransportContainer(tx, containerId) : undefined;
 
     if ('inboundDate' in data) updateData.inboundDate = parseNullableDate(data.inboundDate);
     if ('loadingDate' in data) updateData.loadingDate = parseNullableDate(data.loadingDate);
@@ -776,12 +833,6 @@ export class WaybillV2Service {
     if ('clearanceDate' in data) updateData.clearanceDate = parseNullableDate(data.clearanceDate);
     if ('signedDate' in data) updateData.signedDate = parseNullableDate(data.signedDate);
 
-    const existingWb = await prisma.waybill.findUnique({
-      where: { id },
-      include: { fees: true, items: true },
-    });
-    if (!existingWb) throw new Error('Waybill not found');
-
     const effectiveUsdRate = data.usdRate !== undefined ? (data.usdRate ? Number(data.usdRate) : undefined) : (existingWb.usdRate ? Number(existingWb.usdRate) : undefined);
     const effectivePhpRate = data.phpRate !== undefined ? (data.phpRate ? Number(data.phpRate) : undefined) : (existingWb.phpRate ? Number(existingWb.phpRate) : undefined);
 
@@ -789,6 +840,18 @@ export class WaybillV2Service {
     if (data.phpRate !== undefined) updateData.phpRate = data.phpRate ? Number(data.phpRate) : null;
 
     const effectiveOrderType = updateData.orderType || existingWb.orderType;
+    if (containerId === null) {
+      updateData.containerId = null;
+      updateData.containerTransportVersionId = null;
+    } else if (target && (target.id !== existingWb.containerId || !existingWb.containerTransportVersionId)) {
+      if (effectiveOrderType !== ShipmentType.SEA_LCL && effectiveOrderType !== ShipmentType.SEA_FCL) {
+        throw new Error('Only SEA_LCL and SEA_FCL waybills can be assigned to a container');
+      }
+      await assertContainerBinding(tx, { containerId: target.id, incoming: [{ id, orderType: effectiveOrderType }] });
+      const version = await saveTransportVersion(tx, target, { source: 'WAYBILL_BIND', actorId: actor?.subscriptionActorId });
+      updateData.containerId = target.id;
+      updateData.containerTransportVersionId = version.id;
+    }
     const effectiveIsFixed = updateData.isFixedPrice !== undefined ? updateData.isFixedPrice : existingWb.isFixedPrice;
     const effectiveFixedAmt = updateData.fixedPriceAmount !== undefined ? updateData.fixedPriceAmount : existingWb.fixedPriceAmount;
 
@@ -810,7 +873,7 @@ export class WaybillV2Service {
         .filter((it) => !keepIds.has(it.id))
         .map((it) => it.id);
       if (toDeleteIds.length > 0) {
-        await prisma.waybillItem.deleteMany({
+        await tx.waybillItem.deleteMany({
           where: { id: { in: toDeleteIds } },
         });
       }
@@ -943,13 +1006,13 @@ export class WaybillV2Service {
         };
 
         if (existingItem) {
-          const updatedItem = await prisma.waybillItem.update({
+          const updatedItem = await tx.waybillItem.update({
             where: { id: existingItem.id },
             data: itemPayload,
           });
           finalItemsForFinancials.push(updatedItem);
         } else {
-          const createdItem = await prisma.waybillItem.create({
+          const createdItem = await tx.waybillItem.create({
             data: itemPayload,
           });
           finalItemsForFinancials.push(createdItem);
@@ -1007,77 +1070,83 @@ export class WaybillV2Service {
       updateData.rawReceivableAmount = financials.rawReceivableAmount;
     }
 
-    const updated = await prisma.waybill.update({
-      where: { id },
-      data: updateData,
-      include: {
-        items: { orderBy: { itemIndex: 'asc' } },
-        fees: { orderBy: { createdAt: 'asc' } },
-        attachments: { orderBy: { uploadedAt: 'desc' } },
-        containerMaster: true,
-      },
-    });
-
-    // 🔗 集装箱全部完结自动闭环与自愈引擎 (Auto-Completion & Auto-Healing Engine)
-    if (updated.containerId) {
-      if (updated.status === 'DELIVERED') {
-        // 1. 自动完结检查：检索该货柜名下的所有拼箱运单
-        const containerWaybills = await prisma.waybill.findMany({
-          where: { containerId: updated.containerId },
-          select: { id: true, status: true },
-        });
-        const isAllDelivered =
-          containerWaybills.length > 0 && containerWaybills.every((w) => w.status === 'DELIVERED');
-        if (isAllDelivered) {
-          await prisma.containerMaster.update({
-            where: { id: updated.containerId },
-            data: { status: 'COMPLETED' },
-          });
-        }
-      } else {
-        // 2. 自愈回退检查：若某运单撤销签收或回退阶段（非 DELIVERED），而集装箱当前处于 COMPLETED，自动回退至 DISPATCHING
-        const currentContainer = await prisma.containerMaster.findUnique({
-          where: { id: updated.containerId },
-          select: { status: true },
-        });
-        if (currentContainer?.status === 'COMPLETED') {
-          await prisma.containerMaster.update({
-            where: { id: updated.containerId },
-            data: { status: 'DISPATCHING' },
-          });
-        }
-      }
-    }
-
-    return updated;
+    const updated = await tx.waybill.update({ where: { id }, data: updateData, include: waybillUpdateRelations });
+    return requested !== undefined && direction === 'forward' ? advanceWaybill(tx, updated, requested) : updated;
   }
 
-  async batchAssignContainer(waybillIds: string[], containerId: string, loadingDate?: Date | string) {
-    const lDate = (loadingDate ? parseNullableDate(loadingDate) : undefined) || new Date();
-
-    // 1. 对于待入库/草稿/已入库的初始运单，推进至 LOADED (进港报关)
-    await prisma.waybill.updateMany({
-      where: {
-        id: { in: waybillIds },
-        status: { in: [WaybillStatus.DRAFT, WaybillStatus.INBOUND] },
-      },
-      data: {
+  async batchAssignContainer(assignment: {
+    readonly waybillIds: string[]; readonly containerId: string;
+    readonly loadingDate?: Date | string; readonly authorizedActorId?: string; readonly status?: WaybillStatus;
+  }) {
+    const { waybillIds, containerId, loadingDate, authorizedActorId } = assignment;
+    const lDate = parseNullableDate(loadingDate) || new Date();
+    return prisma.$transaction(async tx => {
+      const target = assignment.status === undefined ? undefined : lifecycleStatus(assignment.status);
+      if (target !== undefined && target !== 'LOADED') {
+        throw new LifecycleError('INVALID_BINDING_TRANSITION', 'Container assignment may only advance to LOADED', 409);
+      }
+      const eligibleTypes: ShipmentType[] = [ShipmentType.SEA_LCL, ShipmentType.SEA_FCL];
+      const selected = { id: { in: waybillIds }, orderType: { in: eligibleTypes } };
+      const rows = await tx.waybill.findMany({ where: selected, select: { id: true, containerId: true, orderType: true } });
+      if (!waybillIds.length || rows.length !== waybillIds.length) {
+        throw new LifecycleError('INVALID_WAYBILL_SELECTION', 'Each selected waybill must exist, be unique and be SEA_LCL or SEA_FCL', 400);
+      }
+      await lockLifecycleContainers(tx, [containerId, ...rows.map(row => row.containerId)]);
+      const container = await readLockedTransportContainer(tx, containerId);
+      await assertContainerBinding(tx, {
         containerId,
-        loadingDate: lDate,
-        status: WaybillStatus.LOADED,
-      },
+        incoming: rows.map(row => ({ id: row.id, orderType: row.orderType })),
+      });
+      const version = await saveTransportVersion(tx, container, {
+        source: waybillIds.length > 1 ? 'BATCH_WAYBILL_BIND' : 'WAYBILL_BIND', actorId: authorizedActorId,
+      });
+      for (const row of [...rows].sort((a, b) => a.id.localeCompare(b.id))) {
+        const waybill = await tx.waybill.update({
+          where: { id: row.id, containerId: row.containerId, orderType: { in: eligibleTypes } },
+          data: { containerId, containerTransportVersionId: version.id, loadingDate: lDate },
+          include: waybillUpdateRelations,
+        });
+        if (target !== undefined) {
+          const direction = transitionDirection(waybill.status, target);
+          if (direction === 'backward') throw new LifecycleError('INVALID_BINDING_TRANSITION', 'Container assignment cannot roll back a waybill', 409);
+          if (direction === 'forward') await advanceWaybill(tx, waybill, target);
+        }
+      }
+      return { count: rows.length };
     });
+  }
 
-    // 2. 对于已处于在途、清关、签收等更高阶段的运单，仅更新集装箱归属与装箱日，严禁回退状态
-    return prisma.waybill.updateMany({
-      where: {
-        id: { in: waybillIds },
-        status: { notIn: [WaybillStatus.DRAFT, WaybillStatus.INBOUND] },
-      },
-      data: {
-        containerId,
-        loadingDate: lDate,
-      },
+  async createAndBindFclContainer(input: {
+    waybillId: string; actorId: string; authorizedActorId?: string; containerNo: string; containerId?: string;
+    blNumber?: string; carrier?: string; loadingDate?: Date | string; inboundDate?: Date | string;
+    status?: WaybillStatus; expressNo?: string; items?: Array<Prisma.WaybillItemUncheckedCreateWithoutWaybillInput>;
+    originPort?: string; destinationPort?: string;
+  }) {
+    return prisma.$transaction(async (tx) => {
+      const waybill = await lockLifecycleWaybill(tx, { id: input.waybillId, targetContainerId: input.containerId });
+      if (waybill.orderType !== ShipmentType.SEA_FCL) throw new Error('Only SEA_FCL waybills can use this operation');
+      const container = input.containerId ? await readLockedTransportContainer(tx, input.containerId) : await tx.containerMaster.create({
+        data: { containerNo: input.containerNo.trim(), blNumber: input.blNumber, carrier: normalizeOceanIdentifier(input.carrier ?? '') || undefined, loadingDate: parseNullableDate(input.loadingDate) || undefined, status: 'LOADING', originPort: input.originPort, destinationPort: input.destinationPort },
+      });
+      await assertContainerBinding(tx, { containerId: container.id, incoming: [{ id: waybill.id, orderType: waybill.orderType }] });
+      const version = await saveTransportVersion(tx, container, { source: 'WAYBILL_BIND', actorId: input.authorizedActorId });
+      const data: Prisma.WaybillUncheckedUpdateInput = { containerId: container.id, containerTransportVersionId: version.id, operatorId: input.actorId };
+      if (input.inboundDate !== undefined) data.inboundDate = parseNullableDate(input.inboundDate);
+      if (input.loadingDate !== undefined) data.loadingDate = parseNullableDate(input.loadingDate);
+      const target = input.status === undefined ? undefined : lifecycleStatus(input.status);
+      if (target !== undefined && target !== 'INBOUND' && target !== 'LOADED') {
+        throw new LifecycleError('INVALID_BINDING_TRANSITION', 'FCL assignment may only advance to INBOUND or LOADED', 409);
+      }
+      const direction = target === undefined ? 'same' : transitionDirection(waybill.status, target);
+      if (direction === 'backward') throw new LifecycleError('INVALID_BINDING_TRANSITION', 'FCL assignment cannot roll back a waybill', 409);
+      if (input.expressNo !== undefined) data.expressNo = input.expressNo;
+      if (input.items !== undefined) data.items = { deleteMany: {}, create: input.items.map(({ id: _id, ...item }) => item) };
+      const updated = await tx.waybill.update({
+        where: { id: waybill.id, orderType: ShipmentType.SEA_FCL, status: waybill.status, containerId: waybill.containerId },
+        data,
+        include: waybillUpdateRelations,
+      });
+      return target !== undefined && direction === 'forward' ? advanceWaybill(tx, updated, target) : updated;
     });
   }
 
@@ -1087,3 +1156,4 @@ export class WaybillV2Service {
     });
   }
 }
+

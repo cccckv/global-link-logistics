@@ -1,10 +1,35 @@
 import { FastifyInstance } from 'fastify';
 import { ContainerV2Service, CreateContainerInput } from './container.service';
-import { ContainerStatus, ContainerFeeSubject, FeeDirection, CurrencyType } from '@prisma/client';
+import { LifecycleError } from '../lifecycle-policy';
+import { ContainerStatus, ContainerFeeSubject, ContainerReturnStatus, FeeDirection, CurrencyType, Prisma } from '@prisma/client';
 import { authorize } from '../../../lib/auth';
+import { JWTPayload } from '../../../lib/jwt';
+import { UserRoleEnum } from '@prisma/client';
 
 const containerService = new ContainerV2Service();
 const INTERNAL_ROLES = ['ADMIN', 'SALES', 'FINANCE'];
+
+const returnFields = {
+  returnStatus: (value: unknown) => Object.values(ContainerReturnStatus).some(status => status === value),
+  hasExtraCharge: (value: unknown) => typeof value === 'boolean',
+  extraChargeReason: isNullableString,
+  extraChargeProofUrl: isNullableString,
+  returnAppointmentDate: isNullableReturnDate,
+  actualReturnDate: isNullableReturnDate,
+};
+
+function isNullableString(value: unknown): boolean {
+  return value === null || typeof value === 'string';
+}
+
+function isNullableReturnDate(value: unknown): boolean {
+  if (value === null) return true;
+  if (typeof value !== 'string') return false;
+  if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(value)) return false;
+  const day = value.slice(0, 10);
+  const utcDay = new Date(day);
+  return Number.isFinite(Date.parse(value)) && Number.isFinite(utcDay.getTime()) && utcDay.toISOString().startsWith(day);
+}
 
 export async function containerV2Routes(fastify: FastifyInstance) {
   // List containers (Internal only)
@@ -64,7 +89,7 @@ export async function containerV2Routes(fastify: FastifyInstance) {
     },
     async (request, reply) => {
       try {
-        const created = await containerService.createContainer(request.body);
+        const created = await containerService.createContainer(request.body, { id: (request.user as JWTPayload).userId, role: (request.user as JWTPayload).userRole as UserRoleEnum });
         return reply.code(201).send({ success: true, data: created });
       } catch (err: any) {
         if (err.code === 'P2002') {
@@ -78,9 +103,10 @@ export async function containerV2Routes(fastify: FastifyInstance) {
   // Update container (Support PATCH, PUT and POST for proxy compatibility) (Internal only)
   const updateContainerHandler = async (request: any, reply: any) => {
     try {
-      const updated = await containerService.updateContainer(request.params.id, request.body as any);
+      const updated = await containerService.updateContainer(request.params.id, request.body as any, { id: request.user.userId, role: request.user.userRole });
       return reply.send({ success: true, data: updated });
     } catch (err: any) {
+      if (err instanceof LifecycleError) return reply.code(err.statusCode).send({ success: false, code: err.code, error: err.message });
       return reply.code(500).send({ success: false, error: err.message });
     }
   };
@@ -177,7 +203,9 @@ export async function containerV2Routes(fastify: FastifyInstance) {
     internalHandler,
     async (request, reply) => {
       try {
-        await containerService.deleteContainer(request.params.id);
+        const outcome = await containerService.deleteContainer(request.params.id);
+        if (outcome === 'has-history') return reply.code(409).send({ success: false, error: 'Container has transport history and cannot be deleted' });
+        if (outcome === 'not-found') return reply.code(404).send({ success: false, error: 'Container not found' });
         return reply.send({ success: true, message: 'Container deleted' });
       } catch (err: any) {
         return reply.code(500).send({ success: false, error: err.message });
@@ -185,14 +213,28 @@ export async function containerV2Routes(fastify: FastifyInstance) {
     }
   );
 
-  fastify.patch<{ Params: { id: string }; Body: any }>(
+  fastify.patch<{ Params: { id: string }; Body: unknown }>(
     '/:id/return-status',
+    internalHandler,
     async (request, reply) => {
+      const { body } = request;
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return reply.code(400).send({ success: false, error: 'Invalid return payload' });
+      }
+      const fields = Object.entries(body);
+      if (!fields.length || fields.some(([key, value]) => !Object.hasOwn(returnFields, key) ||
+        !returnFields[key as keyof typeof returnFields](value))) {
+        return reply.code(400).send({ success: false, error: 'Invalid return fields' });
+      }
       try {
-        const updated = await containerService.updateReturnInfo(request.params.id, request.body);
+        const updated = await containerService.updateReturnInfo(request.params.id, body);
         return reply.send({ success: true, data: updated });
-      } catch (err: any) {
-        return reply.code(500).send({ success: false, error: err.message });
+      } catch (err) {
+        if (err instanceof LifecycleError) return reply.code(err.statusCode).send({ success: false, code: err.code, error: err.message });
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+          return reply.code(404).send({ success: false, error: 'Container not found' });
+        }
+        throw err;
       }
     }
   );

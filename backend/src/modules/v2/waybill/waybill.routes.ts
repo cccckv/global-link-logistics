@@ -1,12 +1,21 @@
-import { FastifyInstance } from 'fastify';
-import { WaybillV2Service, CreateWaybillInput, sanitizeWaybillForCustomer } from './waybill.service';
+import { LifecycleError } from '../lifecycle-policy';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { WaybillV2Service, CreateWaybillInput, type UpdateWaybillInput } from './waybill.service';
+import { getCustomerWaybillMarks, sanitizeWaybillForCustomer } from './customer-waybill-projection';
 import { waybillExportService, WaybillExportOptions } from './waybill-export.service';
-import { ShipmentType, WaybillStatus } from '@prisma/client';
+import { ShipmentType, WaybillStatus, type Prisma } from '@prisma/client';
 import { authorize } from '../../../lib/auth';
 import { JWTPayload } from '../../../lib/jwt';
+import { PrismaClient } from '@prisma/client';
+
+const prisma = new PrismaClient();
 
 const waybillService = new WaybillV2Service();
 const INTERNAL_ROLES = ['ADMIN', 'SALES', 'FINANCE'];
+
+function subscriptionActor(actor: JWTPayload): string | undefined {
+  return actor.userRole === 'ADMIN' || actor.userRole === 'SALES' ? actor.userId : undefined;
+}
 
 export async function waybillV2Routes(fastify: FastifyInstance) {
   // List waybills with filters & customer isolation
@@ -43,7 +52,7 @@ export async function waybillV2Routes(fastify: FastifyInstance) {
 
         // 普通用户数据隔离拦截
         if (user && user.userRole === 'USER') {
-          const allowedMarks = user.shippingMarks || [];
+          const allowedMarks = await getCustomerWaybillMarks(prisma, user.userId);
           if (allowedMarks.length === 0) {
             return reply.send({
               success: true,
@@ -96,7 +105,7 @@ export async function waybillV2Routes(fastify: FastifyInstance) {
 
         // 普通用户唛头归属校验与脱敏
         if (user && user.userRole === 'USER') {
-          const allowedMarks = user.shippingMarks || [];
+          const allowedMarks = await getCustomerWaybillMarks(prisma, user.userId);
           if (!allowedMarks.includes(waybill.userMark)) {
             return reply.code(403).send({ success: false, error: '权限不足：无权查看该运单' });
           }
@@ -129,21 +138,49 @@ export async function waybillV2Routes(fastify: FastifyInstance) {
   );
 
   // Update waybill (Internal only)
-  const updateWaybillHandler = async (request: any, reply: any) => {
+  const updateWaybillHandler = async (request: FastifyRequest<{
+    Params: { id: string }; Body: UpdateWaybillInput;
+  }>, reply: FastifyReply) => {
     try {
-      const updated = await waybillService.updateWaybill(request.params.id, request.body as any);
+      const body = request.body;
+      if (!body || ['containerTransportVersionId', 'containerTransportVersion', 'containerMaster'].some(key => Object.hasOwn(body, key)) ||
+        (body.containerId !== undefined && body.containerId !== null && (typeof body.containerId !== 'string' || !body.containerId.trim()))) {
+        return reply.code(400).send({ success: false, error: 'Invalid container assignment fields' });
+      }
+      const updated = await waybillService.updateWaybill(request.params.id, body, { subscriptionActorId: subscriptionActor(request.user as JWTPayload), role: (request.user as JWTPayload).userRole });
       return reply.send({ success: true, data: updated });
     } catch (err: any) {
+      if (err instanceof LifecycleError) return reply.code(err.statusCode).send({ success: false, code: err.code, error: err.message });
       return reply.code(500).send({ success: false, error: err.message });
     }
   };
 
   const updatePreHandler = { preHandler: [fastify.authenticate, authorize(INTERNAL_ROLES)] };
 
-  fastify.patch('/:id', updatePreHandler, updateWaybillHandler);
-  fastify.put('/:id', updatePreHandler, updateWaybillHandler);
-  fastify.post('/:id/update', updatePreHandler, updateWaybillHandler);
-  fastify.post('/:id', updatePreHandler, updateWaybillHandler);
+  const updateRoute = {
+    Params: { id: '' }, Body: {} as UpdateWaybillInput,
+  };
+  fastify.patch<typeof updateRoute>('/:id', updatePreHandler, updateWaybillHandler);
+  fastify.put<typeof updateRoute>('/:id', updatePreHandler, updateWaybillHandler);
+  fastify.post<typeof updateRoute>('/:id/update', updatePreHandler, updateWaybillHandler);
+  fastify.post<typeof updateRoute>('/:id', updatePreHandler, updateWaybillHandler);
+
+  fastify.post<{
+    Params: { id: string };
+    Body: { containerId?: string; containerNo?: string; blNumber?: string; carrier?: string; loadingDate?: string; inboundDate?: string; status?: WaybillStatus; expressNo?: string; items?: Array<Prisma.WaybillItemUncheckedCreateWithoutWaybillInput>; originPort?: string; destinationPort?: string };
+  }>('/:id/assign-fcl-container', { preHandler: [fastify.authenticate, authorize(INTERNAL_ROLES)] }, async (request, reply) => {
+    try {
+      const data = request.body;
+      if (!data.containerId && !data.containerNo?.trim()) return reply.code(400).send({ success: false, error: 'containerNo is required when creating a container' });
+      if (data.carrier !== undefined && typeof data.carrier !== 'string') return reply.code(400).send({ success: false, error: 'carrier must be a string' });
+      const actor = request.user as JWTPayload;
+      const updated = await waybillService.createAndBindFclContainer({ ...data, waybillId: request.params.id, actorId: actor.userId, authorizedActorId: subscriptionActor(actor), containerNo: data.containerNo || '' });
+      return reply.send({ success: true, data: updated });
+    } catch (err: any) {
+      if (err instanceof LifecycleError) return reply.code(err.statusCode).send({ success: false, code: err.code, error: err.message });
+      return reply.code(400).send({ success: false, error: err.message });
+    }
+  });
 
   // Batch assign container (Internal only)
   fastify.post<{
@@ -151,6 +188,7 @@ export async function waybillV2Routes(fastify: FastifyInstance) {
       waybillIds: string[];
       containerId: string;
       loadingDate?: string;
+      status?: WaybillStatus;
     };
   }>(
     '/batch-assign-container',
@@ -159,10 +197,11 @@ export async function waybillV2Routes(fastify: FastifyInstance) {
     },
     async (request, reply) => {
       try {
-        const { waybillIds, containerId, loadingDate } = request.body;
-        const res = await waybillService.batchAssignContainer(waybillIds, containerId, loadingDate);
+        const { waybillIds, containerId, loadingDate, status } = request.body;
+        const res = await waybillService.batchAssignContainer({ waybillIds, containerId, loadingDate, status, authorizedActorId: subscriptionActor(request.user as JWTPayload) });
         return reply.send({ success: true, updatedCount: res.count });
       } catch (err: any) {
+        if (err instanceof LifecycleError) return reply.code(err.statusCode).send({ success: false, code: err.code, error: err.message });
         return reply.code(500).send({ success: false, error: err.message });
       }
     }
@@ -201,14 +240,13 @@ export async function waybillV2Routes(fastify: FastifyInstance) {
 
         // 普通用户数据隔离拦截
         if (user && user.userRole === 'USER') {
-          const allowedMarks = user.shippingMarks || [];
+          const allowedMarks = await getCustomerWaybillMarks(prisma, user.userId);
           if (allowedMarks.length === 0) {
             return reply.code(400).send({ success: false, error: '您暂未绑定任何客户唛头，无法导出运单' });
           }
-          body.userMarks = allowedMarks;
         }
 
-        const { buffer, count, filename } = await waybillExportService.exportWaybillsToExcel(body);
+        const { buffer, count, filename } = await waybillExportService.exportWaybillsToExcel(body, user);
         const encodedFilename = encodeURIComponent(filename);
 
         return reply

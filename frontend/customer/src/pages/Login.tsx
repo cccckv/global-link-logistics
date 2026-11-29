@@ -1,3 +1,4 @@
+import { getApiErrorField } from '../lib/api-error';
 import { useState } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { LogIn, Smartphone, Lock } from 'lucide-react';
@@ -37,8 +38,8 @@ export default function Login() {
       } else {
         navigate('/v2/waybills');
       }
-    } catch (err: any) {
-      setError(err.response?.data?.error || '登录失败，请检查手机号和密码');
+    } catch (err) {
+      setError(getApiErrorField(err, 'error') || '登录失败，请检查手机号和密码');
     } finally {
       setLoading(false);
     }

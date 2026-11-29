@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { buildOceanRouteModel } from '../../../lib/ocean-route';
 import { oceanTrackingApi, oceanTrackingErrorMessage, oceanTrackingTypes } from '../../../lib/ocean-tracking-api';
 import type { OceanTrackingRecord } from '../../../lib/ocean-tracking-api';
+import { OceanRouteCard } from './OceanRouteCard';
 import { buttonClass, detailPending, fieldClass, subscriptionStates, useTrackingRead } from './tracking-ui';
+import type { ContainerContext } from './tracking-ui';
 
 type TrackingEvent = NonNullable<OceanTrackingRecord['detail']>['containers'][number]['events'][number];
 
@@ -18,10 +21,11 @@ const emptyTimeline = {
   UNKNOWN: '订阅结果待核对，请勿重复发起。',
 } as const satisfies Record<OceanTrackingRecord['state'], string>;
 
-export function TrackingDetail({ id, canWrite, preferredContainer, onReconciled }: {
+export function TrackingDetail({ id, canWrite, preferredContainer, routeContext, onReconciled }: {
   readonly id: string;
   readonly canWrite: boolean;
   readonly preferredContainer?: string;
+  readonly routeContext?: Pick<ContainerContext, 'id' | 'number' | 'originPort' | 'destinationPort' | 'status'>;
   readonly onReconciled: () => void;
 }) {
   const read = useCallback((signal: AbortSignal) => oceanTrackingApi.detail(id, signal), [id]);
@@ -52,7 +56,7 @@ export function TrackingDetail({ id, canWrite, preferredContainer, onReconciled 
     }
   }
 
-  const containers = record?.detail?.containers ?? [];
+  const containers = (record?.detail?.containers ?? []).filter(item => !preferredContainer || item.number.toUpperCase() === preferredContainer.toUpperCase());
   const preferredNumber = preferredContainer?.toUpperCase() ?? (record?.type === 'CN' ? record.number.toUpperCase() : undefined);
   const container = containers.find(item => item.number === selectedNumber) ??
     containers.find(item => item.number.toUpperCase() === preferredNumber) ?? containers[0];
@@ -83,25 +87,28 @@ export function TrackingDetail({ id, canWrite, preferredContainer, onReconciled 
       {reconciling && <p role="status" className="sr-only">正在补查动态…</p>}
       {failure && <p role="alert" className="text-sm text-red-700">{failure}{record && ' 正在显示上次读取的详情。'}</p>}
       {record && (
-        <div className="min-w-0 space-y-4">
+        <div className="min-w-0 space-y-4 [container:ocean-detail/inline-size]">
           <p className="text-sm text-slate-600">
             来源更新时间 {record.sourceUpdated
               ? <time dateTime={record.sourceUpdated.replace(' ', 'T')}>{record.sourceUpdated}</time>
               : '未提供'}
           </p>
-          <section aria-label="货柜动态" className="space-y-4">
-            {container ? (
-              <>
-                <label className="block max-w-xs space-y-2 text-sm font-medium">
-                  <span>选择货柜</span>
-                  <select className={fieldClass} value={container.number} onChange={event => setSelectedNumber(event.target.value)}>
-                    {containers.map(item => <option key={item.number} value={item.number}>{item.number}</option>)}
-                  </select>
-                </label>
-                <ContainerTimeline events={container.events} />
-              </>
-            ) : <p role="status" className="text-sm text-slate-600">{detailPending(record) ? '详情待同步' : emptyTimeline[record.state]}</p>}
-          </section>
+          <div className="grid items-start gap-4 [@container_ocean-detail_(min-width:48rem)]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+            <section aria-label="货柜动态" className="min-w-0 space-y-4">
+              {container ? (
+                <>
+                  {!preferredContainer && <label className="block max-w-xs space-y-2 text-sm font-medium">
+                    <span>选择货柜</span>
+                    <select className={fieldClass} value={container.number} onChange={event => setSelectedNumber(event.target.value)}>
+                      {containers.map(item => <option key={item.number} value={item.number}>{item.number}</option>)}
+                    </select>
+                  </label>}
+                  <ContainerTimeline events={container.events} />
+                </>
+              ) : <p role="status" className="text-sm text-slate-600">{preferredContainer && record.detail?.containers.length ? '暂无本柜动态。' : detailPending(record) ? '详情待同步' : emptyTimeline[record.state]}</p>}
+            </section>
+            <OceanRouteCard model={buildOceanRouteModel({ routeContext, record, selectedContainerNumber: container?.number })} />
+          </div>
         </div>
       )}
     </section>

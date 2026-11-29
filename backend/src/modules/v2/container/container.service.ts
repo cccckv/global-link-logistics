@@ -1,5 +1,9 @@
+import { LifecycleError } from '../lifecycle-policy';
+import { applyContainerTransition, truncateWaybills } from '../lifecycle-storage';
 import { PrismaClient, ContainerStatus, ContainerFeeSubject, FeeDirection, CurrencyType } from '@prisma/client';
 import { parseNullableDate } from '../waybill/waybill.service';
+import { saveTransportVersion, lockTransportContainer, matchesTransportIdentity, savedTransportIdentity } from '../../ocean-tracking/transport-storage';
+import type { UserRoleEnum } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -31,8 +35,9 @@ export interface CreateContainerInput {
 }
 
 export class ContainerV2Service {
-  async createContainer(data: CreateContainerInput) {
-    const createData: any = { ...data };
+  async createContainer(data: CreateContainerInput, actor?: { id: string; role: UserRoleEnum }) {
+    const createData: any = { ...data, status: 'LOADING' };
+    delete createData.waybills;
     if ('loadingDate' in data) createData.loadingDate = parseNullableDate(data.loadingDate) || undefined;
     if ('sailingDate' in data) createData.sailingDate = parseNullableDate(data.sailingDate) || undefined;
     if ('eta' in data) createData.eta = parseNullableDate(data.eta) || undefined;
@@ -40,8 +45,10 @@ export class ContainerV2Service {
     if ('truckingDate' in data) createData.truckingDate = parseNullableDate(data.truckingDate) || undefined;
     if ('destArrivedDate' in data) createData.destArrivedDate = parseNullableDate(data.destArrivedDate) || undefined;
 
-    return prisma.containerMaster.create({
-      data: createData,
+    return prisma.$transaction(async tx => {
+      const container = await tx.containerMaster.create({ data: createData });
+      await saveTransportVersion(tx, container, { source: 'CONTAINER_SAVE', actorId: actor && ['ADMIN', 'SALES'].includes(actor.role) ? actor.id : undefined });
+      return container;
     });
   }
 
@@ -175,8 +182,11 @@ export class ContainerV2Service {
 
   async updateContainer(id: string, data: Partial<CreateContainerInput> & {
     status?: ContainerStatus;
-  }) {
-    const updateData: any = { ...data };
+    confirmSharedRollback?: boolean;
+  }, actor?: { id: string; role: UserRoleEnum }) {
+    const { status, confirmSharedRollback, ...fields } = data;
+    const updateData: any = { ...fields };
+    delete updateData.waybills;
     if ('loadingDate' in data) updateData.loadingDate = parseNullableDate(data.loadingDate);
     if ('sailingDate' in data) updateData.sailingDate = parseNullableDate(data.sailingDate);
     if ('eta' in data) updateData.eta = parseNullableDate(data.eta);
@@ -184,80 +194,30 @@ export class ContainerV2Service {
     if ('truckingDate' in data) updateData.truckingDate = parseNullableDate(data.truckingDate);
     if ('destArrivedDate' in data) updateData.destArrivedDate = parseNullableDate(data.destArrivedDate);
 
-    // Compute totalShippingDays if both dates exist
-    const current = await prisma.containerMaster.findUnique({ where: { id } });
-    if (current) {
-      const lDate = updateData.loadingDate || current.loadingDate;
-      const cDate = updateData.clearanceDate || current.clearanceDate;
+    return prisma.$transaction(async tx => {
+      if (!await lockTransportContainer(tx, id)) throw new LifecycleError('CONTAINER_NOT_FOUND', 'Container not found', 404);
+      // Compute totalShippingDays if both dates exist
+      const current = await tx.containerMaster.findUniqueOrThrow({ where: { id } });
+      const lDate = updateData.loadingDate === undefined ? current.loadingDate : updateData.loadingDate;
+      const cDate = updateData.clearanceDate === undefined ? current.clearanceDate : updateData.clearanceDate;
       if (lDate && cDate) {
         const diffTime = Math.abs(new Date(cDate).getTime() - new Date(lDate).getTime());
         updateData.totalShippingDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
       }
-    }
 
-    // 校验：若试图将货柜修改为 COMPLETED (全部完结)，必须校验柜内所有运单是否都已签收完结 (DELIVERED)
-    if (data.status === 'COMPLETED') {
-      const containerWithWaybills = await prisma.containerMaster.findUnique({
-        where: { id },
-        include: {
-          waybills: { select: { id: true, waybillNo: true, status: true } },
-        },
-      });
-      if (containerWithWaybills && containerWithWaybills.waybills.length > 0) {
-        const uncompletedWaybills = containerWithWaybills.waybills.filter(
-          (w) => w.status !== 'DELIVERED'
-        );
-        if (uncompletedWaybills.length > 0) {
-          const sampleNos = uncompletedWaybills.slice(0, 3).map((w) => w.waybillNo).join('、');
-          const extra = uncompletedWaybills.length > 3 ? ` 等共 ${uncompletedWaybills.length} 票` : '';
-          throw new Error(
-            `无法将货柜修改为全部完结：柜内仍有 ${uncompletedWaybills.length} 票运单未签收完结（${sampleNos}${extra}）。必须等待所有运单完成派送签收后方可完结货柜！`
-          );
-        }
+      if (status !== undefined) Object.assign(updateData, await applyContainerTransition(tx, {
+        current, proposed: { ...current, ...updateData }, requested: status, confirmSharedRollback, role: actor?.role,
+      }));
+
+      const saved = await tx.containerMaster.update({ where: { id }, data: updateData, include: { fees: true, waybills: true } });
+      if (!matchesTransportIdentity(savedTransportIdentity(current), saved)) {
+        await saveTransportVersion(tx, saved, {
+          source: 'CONTAINER_SAVE', actorId: actor && ['ADMIN', 'SALES'].includes(actor.role) ? actor.id : undefined,
+        });
       }
-    }
 
-    const updated = await prisma.containerMaster.update({
-      where: { id },
-      data: updateData,
-      include: {
-        fees: true,
-        waybills: true,
-      },
+      return saved;
     });
-
-    // Auto sync status to waybills with strict status guards
-    if (data.status === 'SAILING') {
-      // 推进至在途中: 仅推进处于 LOADED 状态的在柜运单
-      await prisma.waybill.updateMany({
-        where: { containerId: id, status: 'LOADED' },
-        data: { status: 'IN_TRANSIT', sailingDate: updateData.sailingDate || new Date() },
-      });
-      // 若是从 DISPATCHING 回退至 SAILING，清空柜内运单的清关时间
-      await prisma.waybill.updateMany({
-        where: { containerId: id, status: 'DISPATCHING' },
-        data: { status: 'IN_TRANSIT', clearanceDate: null },
-      });
-    } else if (data.status === 'CUSTOMS') {
-      await prisma.waybill.updateMany({
-        where: { containerId: id, status: 'IN_TRANSIT' },
-        data: { status: 'CUSTOMS' },
-      });
-    } else if (data.status === 'DISPATCHING') {
-      // 推进至目的港拆派: 仅推进处于 IN_TRANSIT 或 CUSTOMS 的在柜运单 (绝不触碰 DRAFT/INBOUND/DELIVERED)
-      await prisma.waybill.updateMany({
-        where: { containerId: id, status: { in: ['IN_TRANSIT', 'CUSTOMS'] } },
-        data: { status: 'DISPATCHING', clearanceDate: updateData.clearanceDate || new Date() },
-      });
-    } else if (data.status === 'LOADING') {
-      // 货柜回退至装柜中: 柜内处于更高阶段 (在途/清关) 的运单同步回退至 LOADED 并清空开船/清关时间
-      await prisma.waybill.updateMany({
-        where: { containerId: id, status: { in: ['IN_TRANSIT', 'CUSTOMS', 'DISPATCHING'] } },
-        data: { status: 'LOADED', sailingDate: null, clearanceDate: null },
-      });
-    }
-
-    return updated;
   }
 
   async addContainerFee(containerId: string, feeData: {
@@ -321,17 +281,25 @@ export class ContainerV2Service {
     });
   }
 
-  async deleteContainer(id: string) {
-    // Unlink waybills
-    await prisma.waybill.updateMany({
-      where: { containerId: id },
-      data: { containerId: null, status: 'INBOUND' },
+  async deleteContainer(id: string): Promise<'deleted' | 'has-history' | 'not-found'> {
+    return prisma.$transaction(async tx => {
+      if (!await lockTransportContainer(tx, id)) return 'not-found';
+      if (await tx.containerTransportVersion.count({ where: { containerId: id } })) return 'has-history';
+      const attached = await tx.waybill.findMany({ where: { containerId: id }, select: { id: true, status: true } });
+      const rollback = attached.filter(waybill => waybill.status !== 'DRAFT' && waybill.status !== 'CANCELLED');
+      await truncateWaybills(tx, { ids: rollback.map(waybill => waybill.id), target: 'INBOUND', isSea: true });
+      await tx.waybill.updateMany({ where: { containerId: id }, data: { containerId: null, containerTransportVersionId: null } });
+      await tx.containerMaster.delete({ where: { id } });
+      return 'deleted';
     });
-
-    return prisma.containerMaster.delete({ where: { id } });
   }
 
   async updateReturnInfo(id: string, data: any) {
+    const current = await prisma.containerMaster.findUnique({ where: { id }, select: { status: true, returnStatus: true } });
+    if (!current) throw new LifecycleError('CONTAINER_NOT_FOUND', 'Container not found', 404);
+    if (data.returnStatus === 'PENDING' && current.status !== 'COMPLETED') {
+      throw new LifecycleError('RETURN_PREREQUISITE_MISSING', 'Container must be completed before return', 409);
+    }
     const updateData: any = {};
     if (data.returnStatus !== undefined) updateData.returnStatus = data.returnStatus;
     if (data.hasExtraCharge !== undefined) updateData.hasExtraCharge = data.hasExtraCharge;

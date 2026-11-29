@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { getApiErrorField } from '../../lib/api-error';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import {
   DollarSign,
@@ -29,12 +30,13 @@ import {
   financeV2Api,
   type Waybill,
   type WaybillFee,
+  type WaybillAttachment,
   type CurrencyType,
   type FeeDirection,
   type FinanceKpiSummary,
 } from '../../lib/v2-api';
 import { LocalFileUpload, type UploadedFileItem } from '../../components/v2/LocalFileUpload';
-import { CONTAINER_FEE_SUBJECTS } from './WaybillDetailView';
+import { CONTAINER_FEE_SUBJECTS } from '../../lib/container-fee-subjects';
 
 export default function FinanceWorkbench() {
   // 列表与分页状态
@@ -119,7 +121,9 @@ export default function FinanceWorkbench() {
   }, [searchTerm]);
 
   // 加载工作台数据
+  const fetchRevision = useRef(0);
   const fetchData = useCallback(async () => {
+    const revision = ++fetchRevision.current;
     setLoading(true);
     try {
       const res = await financeV2Api.getWorkbenchData({
@@ -133,6 +137,7 @@ export default function FinanceWorkbench() {
         limit: pagination.limit,
       });
 
+      if (revision !== fetchRevision.current) return;
       if (res.data && res.data.success) {
         setWaybills(res.data.data || []);
         if (res.data.pagination) {
@@ -143,18 +148,17 @@ export default function FinanceWorkbench() {
         }
 
         // 若当前打开了抽屉，同步更新选中运单的最新数据
-        if (selectedWaybill) {
-          const fresh = res.data.data.find((w) => w.id === selectedWaybill.id);
-          if (fresh) {
-            setSelectedWaybill(fresh);
-          }
-        }
+        setSelectedWaybill((current) => {
+          if (!current) return current;
+          return res.data.data.find((waybill) => waybill.id === current.id) ?? current;
+        });
       }
-    } catch (err: any) {
+    } catch (err) {
+      if (revision !== fetchRevision.current) return;
       console.error('加载财务核算数据失败:', err);
-      toast.error('加载财务核算数据失败: ' + (err.response?.data?.error || err.message));
+      toast.error('加载财务核算数据失败: ' + (getApiErrorField(err, 'error') || (err instanceof Error ? err.message : undefined)));
     } finally {
-      setLoading(false);
+      if (revision === fetchRevision.current) setLoading(false);
     }
   }, [
     statusFilter,
@@ -165,11 +169,11 @@ export default function FinanceWorkbench() {
     endDate,
     pagination.page,
     pagination.limit,
-    selectedWaybill?.id,
   ]);
 
   useEffect(() => {
-    fetchData();
+    void fetchData();
+    return () => { fetchRevision.current += 1; };
   }, [fetchData]);
 
   // 打开结清模态框
@@ -211,8 +215,8 @@ export default function FinanceWorkbench() {
 
       setSettleModalOpen(false);
       await fetchData();
-    } catch (err: any) {
-      toast.error('结清失败: ' + (err.response?.data?.error || err.message));
+    } catch (err) {
+      toast.error('结清失败: ' + (getApiErrorField(err, 'error') || (err instanceof Error ? err.message : undefined)));
     } finally {
       setSettleSubmitting(false);
     }
@@ -238,8 +242,8 @@ export default function FinanceWorkbench() {
         toast.success(`费用【${name}】已撤销结清状态`);
       }
       await fetchData();
-    } catch (err: any) {
-      toast.error('撤销结清失败: ' + (err.response?.data?.error || err.message));
+    } catch (err) {
+      toast.error('撤销结清失败: ' + (getApiErrorField(err, 'error') || (err instanceof Error ? err.message : undefined)));
     }
   };
 
@@ -338,8 +342,8 @@ export default function FinanceWorkbench() {
 
       setFeeModalOpen(false);
       await fetchData();
-    } catch (err: any) {
-      toast.error('保存费用失败: ' + (err.response?.data?.error || err.message));
+    } catch (err) {
+      toast.error('保存费用失败: ' + (getApiErrorField(err, 'error') || (err instanceof Error ? err.message : undefined)));
     } finally {
       setFeeSubmitting(false);
     }
@@ -354,8 +358,8 @@ export default function FinanceWorkbench() {
       await financeV2Api.deleteFee(feeId);
       toast.success(`费用【${name}】已成功删除并重算利润！`);
       await fetchData();
-    } catch (err: any) {
-      toast.error('删除费用失败: ' + (err.response?.data?.error || err.message));
+    } catch (err) {
+      toast.error('删除费用失败: ' + (getApiErrorField(err, 'error') || (err instanceof Error ? err.message : undefined)));
     }
   };
 
@@ -378,7 +382,7 @@ export default function FinanceWorkbench() {
       for (const fileItem of batchVoucherFiles) {
         const finalFileName = `${customPrefix}${fileItem.name || `凭证单据_${new Date().toISOString().slice(0, 10)}.png`}`;
         await financeV2Api.addAttachment(selectedWaybill.id, {
-          attachmentType: (newVoucherType as any) || 'OTHER',
+          attachmentType: (newVoucherType as WaybillAttachment['attachmentType']) || 'OTHER',
           fileUrl: fileItem.url,
           fileName: finalFileName,
         });
@@ -389,8 +393,8 @@ export default function FinanceWorkbench() {
       setBatchVoucherFiles([]);
       setCustomVoucherType('');
       await fetchData();
-    } catch (err: any) {
-      toast.error('归档凭证失败: ' + (err.response?.data?.error || err.message));
+    } catch (err) {
+      toast.error('归档凭证失败: ' + (getApiErrorField(err, 'error') || (err instanceof Error ? err.message : undefined)));
     } finally {
       setVoucherSubmitting(false);
     }
@@ -403,8 +407,8 @@ export default function FinanceWorkbench() {
       await financeV2Api.deleteAttachment(attId);
       toast.success('凭证已成功移除');
       await fetchData();
-    } catch (err: any) {
-      toast.error('删除凭证失败: ' + (err.response?.data?.error || err.message));
+    } catch (err) {
+      toast.error('删除凭证失败: ' + (getApiErrorField(err, 'error') || (err instanceof Error ? err.message : undefined)));
     }
   };
 
@@ -458,7 +462,7 @@ export default function FinanceWorkbench() {
         {/* 卡片 1: 总应收 */}
         <div className="bg-white border border-slate-200/90 rounded-2xl p-4 relative overflow-hidden shadow-sm hover:shadow transition">
           <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
-            <span className="font-semibold">已结单总应收 (CNY)</span>
+            <span className="font-semibold">总应收 (CNY)</span>
             <span className="p-1 rounded-md bg-emerald-50 text-emerald-600">
               <ArrowUpRight className="w-3.5 h-3.5" />
             </span>
@@ -481,7 +485,7 @@ export default function FinanceWorkbench() {
         {/* 卡片 2: 总成本 */}
         <div className="bg-white border border-slate-200/90 rounded-2xl p-4 relative overflow-hidden shadow-sm hover:shadow transition">
           <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
-            <span className="font-semibold">已结单总应付 (CNY)</span>
+            <span className="font-semibold">总应付 (CNY)</span>
             <span className="p-1 rounded-md bg-rose-50 text-rose-600">
               <ArrowDownRight className="w-3.5 h-3.5" />
             </span>
@@ -1223,7 +1227,7 @@ export default function FinanceWorkbench() {
 
                   {/* 整柜干线履约与还柜异常成本 (ContainerMaster Fees) */}
                   {selectedWaybill.orderType === 'SEA_FCL' &&
-                    (selectedWaybill.containerMaster?.fees || []).map((cfee: any) => {
+                    (selectedWaybill.containerMaster?.fees || []).map((cfee) => {
                       const subInfo = CONTAINER_FEE_SUBJECTS.find((s) => s.value === cfee.feeSubject);
                       const displayName = subInfo ? subInfo.label : cfee.feeSubject || '集装箱成本';
                       const badgeText = subInfo ? subInfo.badge : '整柜成本';

@@ -36,10 +36,13 @@ export default function AdminRoute({ children }: AdminRouteProps) {
   const userData = localStorage.getItem('user');
   if (!userData) return null;
 
+  let allowed: boolean;
   try {
     const user = JSON.parse(userData);
-    return user.userRole === 'ADMIN' ? <>{children}</> : null;
+    allowed = user.userRole === 'ADMIN';
   } catch {
     return null;
   }
+
+  return allowed ? <>{children}</> : null;
 }

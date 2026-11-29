@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { oceanTrackingErrorMessage } from '../../../lib/ocean-tracking-api';
 import type { OceanTrackingRecord } from '../../../lib/ocean-tracking-api';
+import type { ContainerStatus } from '../../../lib/v2-api';
 
 export const fieldClass = 'w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600';
 export const buttonClass = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-60';
@@ -21,6 +22,7 @@ export type ContainerContext = {
   readonly vesselVoyage: string;
   readonly originPort: string;
   readonly destinationPort: string;
+  readonly status?: ContainerStatus;
 };
 
 type Read<T> = (signal: AbortSignal) => Promise<T>;

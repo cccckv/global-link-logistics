@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { quickOrderApi, type QuickOrder, type QuickOrderStatus, type QuickOrderType } from '../lib/api';
@@ -14,7 +14,7 @@ const searchTypeLabels: Record<SearchType, string> = {
   productName: '产品名称',
 };
 
-const tabStatusMap: Record<TabKey, QuickOrderStatus | QuickOrderType | undefined> = {
+const tabStatusMap: Record<TabKey, QuickOrderStatus | undefined> = {
   all: undefined,
   loading: 'LOADING',
   sailing: 'SAILING',
@@ -52,9 +52,6 @@ export default function OrderList() {
     dispatching: 0,
   });
 
-  useEffect(() => {
-    fetchOrders();
-  }, [activeTab, pagination.page, pagination.limit]);
 
   useEffect(() => {
     fetchCounts();
@@ -71,10 +68,10 @@ export default function OrderList() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const fetchOrders = async () => {
+  const fetchOrders = useCallback(async () => {
     setLoading(true);
     try {
-      const params: any = {
+      const params: NonNullable<Parameters<typeof quickOrderApi.getList>[0]> = {
         page: pagination.page,
         limit: pagination.limit,
       };
@@ -100,7 +97,11 @@ export default function OrderList() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [activeTab, pagination.page, pagination.limit]);
+
+  useEffect(() => {
+    void fetchOrders();
+  }, [fetchOrders]);
 
   const fetchCounts = async () => {
     try {
@@ -114,7 +115,7 @@ export default function OrderList() {
   const handleSearch = async () => {
     setLoading(true);
     try {
-      const params: any = {
+      const params: NonNullable<Parameters<typeof quickOrderApi.getList>[0]> = {
         page: 1,
         limit: pagination.limit,
       };

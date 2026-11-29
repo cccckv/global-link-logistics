@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import type { LucideIcon } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { waybillV2Api, type Waybill, type ShipmentType, type WaybillStatus } from '../../lib/v2-api';
@@ -16,11 +17,11 @@ import {
   Tag,
   MapPin,
 } from 'lucide-react';
-import { authApi } from '../../lib/api';
+import { authApi, type User } from '../../lib/api';
 
 const STATUS_CONFIG: Record<
   WaybillStatus,
-  { label: string; bg: string; text: string; border: string; icon: any }
+  { label: string; bg: string; text: string; border: string; icon: LucideIcon }
 > = {
   DRAFT: { label: '待入库', bg: 'bg-gray-50', text: 'text-gray-600', border: 'border-gray-200', icon: Clock },
   INBOUND: { label: '已入库', bg: 'bg-blue-50', text: 'text-blue-700', border: 'border-blue-200', icon: Box },
@@ -32,7 +33,7 @@ const STATUS_CONFIG: Record<
   CANCELLED: { label: '已取消', bg: 'bg-rose-50', text: 'text-rose-600', border: 'border-rose-200', icon: AlertCircle },
 };
 
-const SHIPMENT_TYPE_LABELS: Record<ShipmentType, { label: string; icon: any; color: string }> = {
+const SHIPMENT_TYPE_LABELS: Record<ShipmentType, { label: string; icon: LucideIcon; color: string }> = {
   SEA_LCL: { label: '海运拼箱', icon: Ship, color: 'text-blue-600' },
   AIR: { label: '空运专线', icon: Plane, color: 'text-indigo-600' },
   SEA_FCL: { label: '海运整柜', icon: Ship, color: 'text-cyan-600' },
@@ -41,10 +42,11 @@ const SHIPMENT_TYPE_LABELS: Record<ShipmentType, { label: string; icon: any; col
 
 export default function CustomerWaybillList() {
   const navigate = useNavigate();
-  const [currentUser, setCurrentUser] = useState<any>(null);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [waybills, setWaybills] = useState<Waybill[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
   const [selectedMark, setSelectedMark] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [pagination, setPagination] = useState({
@@ -66,8 +68,8 @@ export default function CustomerWaybillList() {
     }
 
     // 静默从服务端拉取最新的 profile (实时同步后台为该用户新分配的唛头)
-    authApi.getMe().then((res: any) => {
-      const userData = res.data?.user || res.data;
+    authApi.getMe().then((res) => {
+      const userData = res.data.user;
       if (userData && userData.id) {
         setCurrentUser(userData);
         localStorage.setItem('user', JSON.stringify(userData));
@@ -79,11 +81,11 @@ export default function CustomerWaybillList() {
     return Array.isArray(currentUser?.shippingMarks) ? currentUser.shippingMarks : [];
   }, [currentUser]);
 
-  const loadWaybills = async () => {
+  const loadWaybills = useCallback(async () => {
     setLoading(true);
     try {
-      const params: any = {
-        search: search.trim() || undefined,
+      const params: NonNullable<Parameters<typeof waybillV2Api.list>[0]> = {
+        search: appliedSearch.trim() || undefined,
         status: statusFilter !== 'ALL' ? (statusFilter as WaybillStatus) : undefined,
         userMark: selectedMark !== 'ALL' ? selectedMark : undefined,
         page: pagination.page,
@@ -100,22 +102,24 @@ export default function CustomerWaybillList() {
           setStatusCounts(res.data.counts);
         }
       }
-    } catch (err: any) {
+    } catch (err) {
       console.error('加载运单失败:', err);
       toast.error('加载运单数据失败');
     } finally {
       setLoading(false);
     }
-  };
+  }, [pagination.page, pagination.limit, selectedMark, statusFilter, appliedSearch]);
 
   useEffect(() => {
-    loadWaybills();
-  }, [pagination.page, pagination.limit, selectedMark, statusFilter]);
+    void loadWaybills();
+  }, [loadWaybills]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setPagination((prev) => ({ ...prev, page: 1 }));
-    loadWaybills();
+    const nextSearch = search.trim();
+    setAppliedSearch(nextSearch);
+    if (nextSearch === appliedSearch && pagination.page === 1) void loadWaybills();
   };
 
   return (
@@ -128,7 +132,7 @@ export default function CustomerWaybillList() {
               <Package className="w-6 h-6" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold text-gray-900 tracking-tight">我的运单</h1>
+              <h1 className="text-2xl font-bold text-gray-900 tracking-tight">运单全景调度与管理</h1>
               <p className="text-sm text-gray-500 mt-0.5">
                 实时跟踪您专属唛头名下的货物实测数据、物流轨迹节点与应收账单明细
               </p>

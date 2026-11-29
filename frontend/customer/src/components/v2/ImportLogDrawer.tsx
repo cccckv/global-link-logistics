@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   X,
   History,
@@ -57,7 +57,7 @@ export const ImportLogDrawer: React.FC<ImportLogDrawerProps> = ({
 
   const limit = 15;
 
-  const fetchLogs = async (typeToFetch = activeType, pageToFetch = page) => {
+  const fetchLogs = useCallback(async (typeToFetch: string, pageToFetch: number) => {
     setLoading(true);
     try {
       const token = localStorage.getItem('jwt_token') || localStorage.getItem('token');
@@ -75,12 +75,12 @@ export const ImportLogDrawer: React.FC<ImportLogDrawerProps> = ({
       } else {
         toast.error(data.error || '获取导入日志失败');
       }
-    } catch (err: any) {
-      toast.error(err.message || '网络请求失败');
+    } catch (err) {
+      toast.error((err instanceof Error ? err.message : undefined) || '网络请求失败');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -88,7 +88,7 @@ export const ImportLogDrawer: React.FC<ImportLogDrawerProps> = ({
       setPage(1);
       fetchLogs(defaultType, 1);
     }
-  }, [isOpen, defaultType]);
+  }, [isOpen, defaultType, fetchLogs]);
 
   const handleTypeChange = (type: string) => {
     setActiveType(type);
@@ -130,7 +130,7 @@ export const ImportLogDrawer: React.FC<ImportLogDrawerProps> = ({
           </div>
           <div className="flex items-center space-x-2">
             <button
-              onClick={() => fetchLogs()}
+              onClick={() => fetchLogs(activeType, page)}
               disabled={loading}
               className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
               title="刷新日志"

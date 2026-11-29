@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
@@ -83,6 +83,8 @@ export default function WaybillManagement() {
   const [orderType, setOrderType] = useState<ShipmentType | ''>('');
   const [selectedStatus, setSelectedStatus] = useState<WaybillStatus | ''>('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState({ search: '', containerNo: '', overseasKeyword: '' });
+  const latestListRequest = useRef(0);
   const [originWarehouse, setOriginWarehouse] = useState('');
   const [destinationCountry, setDestinationCountry] = useState('');
   const [unassignedOnly, setUnassignedOnly] = useState(false);
@@ -161,44 +163,42 @@ export default function WaybillManagement() {
     startDate || endDate,
   ].filter(Boolean).length;
 
-  const loadWaybills = async () => {
+  const loadWaybills = useCallback(async () => {
+    const request = ++latestListRequest.current;
     setLoading(true);
     try {
       const res = await waybillV2Api.list({
         orderType: orderType || undefined,
         status: selectedStatus || undefined,
-        search: searchQuery.trim() || undefined,
+        search: appliedSearch.search || undefined,
         originWarehouse: originWarehouse || undefined,
         destinationCountry: destinationCountry || undefined,
         destinationPort: destinationPort || undefined,
         unassignedOnly: unassignedOnly ? true : undefined,
         noAddressOnly: noAddressOnly ? true : undefined,
-        containerNo: containerNo.trim() || undefined,
+        containerNo: appliedSearch.containerNo || undefined,
         forwarderChannel: forwarderChannel || undefined,
         customsType: customsType || undefined,
-        overseasKeyword: overseasKeyword.trim() || undefined,
+        overseasKeyword: appliedSearch.overseasKeyword || undefined,
         dateType: (startDate || endDate) ? dateType : undefined,
         startDate: startDate || undefined,
         endDate: endDate || undefined,
         page,
         limit,
       });
-      if (res.data.success) {
+      if (request === latestListRequest.current && res.data.success) {
         setWaybills(res.data.data);
         setCounts(res.data.counts || {});
         setTotal(res.data.pagination.total);
         setTotalPages(res.data.pagination.totalPages || Math.ceil(res.data.pagination.total / limit) || 1);
       }
-    } catch (err: any) {
-      toast.error('加载运单失败');
+    } catch {
+      if (request === latestListRequest.current) toast.error('加载运单失败');
     } finally {
-      setLoading(false);
+      if (request === latestListRequest.current) setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    loadWaybills();
   }, [
+    appliedSearch,
     orderType,
     selectedStatus,
     originWarehouse,
@@ -215,16 +215,22 @@ export default function WaybillManagement() {
     limit,
   ]);
 
+  useEffect(() => {
+    void loadWaybills();
+    return () => { latestListRequest.current += 1; };
+  }, [loadWaybills]);
+
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
     setPage(1);
-    loadWaybills();
+    setAppliedSearch({ search: searchQuery.trim(), containerNo: containerNo.trim(), overseasKeyword: overseasKeyword.trim() });
   };
 
   const handleResetFilters = () => {
     setOrderType('');
     setSelectedStatus('');
     setSearchQuery('');
+    setAppliedSearch({ search: '', containerNo: '', overseasKeyword: '' });
     setOriginWarehouse('');
     setDestinationCountry('');
     setDestinationPort('');
@@ -307,7 +313,7 @@ export default function WaybillManagement() {
         setSelectedIds([]);
         loadWaybills();
       }
-    } catch (err: any) {
+    } catch {
       toast.error('批量排柜失败');
     }
   };
@@ -319,7 +325,7 @@ export default function WaybillManagement() {
       await waybillV2Api.delete(id);
       toast.success('运单已删除');
       loadWaybills();
-    } catch (err: any) {
+    } catch {
       toast.error('删除失败');
     }
   };
@@ -440,19 +446,19 @@ export default function WaybillManagement() {
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
         {/* Top Filter Bar: Type Tabs */}
         <div className="flex border-b border-slate-200 bg-slate-50/70 px-4 pt-3 overflow-x-auto">
-          {[
+          {([
             { key: '', label: '全部订单', icon: Package },
             { key: 'SEA_LCL', label: '海运拼柜 (LCL)', icon: Ship },
             { key: 'AIR', label: '空运快递 (AIR)', icon: Plane },
             { key: 'SEA_FCL', label: '海运整柜 (FCL)', icon: Container },
-          ].map((tab) => {
+          ] as const).map((tab) => {
             const Icon = tab.icon;
             const active = orderType === tab.key;
             return (
               <button
                 key={tab.key}
                 onClick={() => {
-                  setOrderType(tab.key as any);
+                  setOrderType(tab.key);
                   setPage(1);
                 }}
                 className={`flex items-center gap-2 px-5 py-3 border-b-2 text-xs font-bold transition-all whitespace-nowrap ${
@@ -471,7 +477,7 @@ export default function WaybillManagement() {
         {/* Status Pipeline Filter */}
         <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-2">
-            {[
+            {([
               { key: '', label: '全部状态' },
               { key: 'DRAFT', label: '待入库/预报' },
               { key: 'INBOUND', label: '已入库' },
@@ -479,14 +485,14 @@ export default function WaybillManagement() {
               { key: 'IN_TRANSIT', label: '在途中' },
               { key: 'CUSTOMS', label: '清关中' },
               { key: 'DELIVERED', label: '已签收' },
-            ].map((st) => {
+            ] as const).map((st) => {
               const active = selectedStatus === st.key && !unassignedOnly;
               const count = st.key ? counts[st.key] || 0 : total;
               return (
                 <button
                   key={st.key}
                   onClick={() => {
-                    setSelectedStatus(st.key as any);
+                    setSelectedStatus(st.key);
                     setUnassignedOnly(false);
                     setPage(1);
                   }}
@@ -560,7 +566,7 @@ export default function WaybillManagement() {
         <div className="p-4 bg-slate-50/50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[300px]">
             {/* 综合搜索框 */}
-            <form onSubmit={handleSearch} className="relative flex-1 min-w-[220px] max-w-md">
+            <form id="waybill-search" onSubmit={handleSearch} className="relative flex-1 min-w-[220px] max-w-md">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
                 type="text"
@@ -722,10 +728,8 @@ export default function WaybillManagement() {
                   type="text"
                   placeholder="反查柜号 (如 MILU6019768)..."
                   value={containerNo}
-                  onChange={(e) => {
-                    setContainerNo(e.target.value);
-                    setPage(1);
-                  }}
+                  form="waybill-search"
+                  onChange={(e) => setContainerNo(e.target.value)}
                   className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 font-mono"
                 />
               </div>
@@ -788,7 +792,7 @@ export default function WaybillManagement() {
                   <select
                     value={dateType}
                     onChange={(e) => {
-                      setDateType(e.target.value as any);
+                      setDateType(e.target.value as typeof dateType);
                       setPage(1);
                     }}
                     className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 font-medium text-slate-700"
@@ -843,10 +847,8 @@ export default function WaybillManagement() {
                   type="text"
                   placeholder="搜索海外收货人姓名、电话或地址..."
                   value={overseasKeyword}
-                  onChange={(e) => {
-                    setOverseasKeyword(e.target.value);
-                    setPage(1);
-                  }}
+                  form="waybill-search"
+                  onChange={(e) => setOverseasKeyword(e.target.value)}
                   className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
                 />
               </div>
@@ -1165,15 +1167,15 @@ export default function WaybillManagement() {
         currentFilters={{
           orderType: orderType || undefined,
           status: selectedStatus || undefined,
-          search: searchQuery.trim() || undefined,
+          search: appliedSearch.search || undefined,
           originWarehouse: originWarehouse || undefined,
           destinationCountry: destinationCountry || undefined,
           destinationPort: destinationPort || undefined,
           forwarderChannel: forwarderChannel || undefined,
           customsType: customsType || undefined,
           unassignedOnly: unassignedOnly ? true : undefined,
-          containerNo: containerNo.trim() || undefined,
-          overseasKeyword: overseasKeyword.trim() || undefined,
+          containerNo: appliedSearch.containerNo || undefined,
+          overseasKeyword: appliedSearch.overseasKeyword || undefined,
           dateType: (startDate || endDate) ? dateType : undefined,
           startDate: startDate || undefined,
           endDate: endDate || undefined,

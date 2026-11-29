@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import { getApiErrorField } from '../../lib/api-error';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
+import { isAxiosError } from 'axios';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -43,6 +45,9 @@ import {
   type ShippingChannel,
   type OriginWarehouse,
 } from '../../lib/v2-api';
+import { oceanTrackingApi } from '../../lib/ocean-tracking-api';
+import { CarrierDirectoryNotice } from './ocean-tracking/CarrierPicker';
+import { useTrackingRead } from './ocean-tracking/tracking-ui';
 import { copyToClipboard } from '../../lib/clipboard';
 
 import {
@@ -54,15 +59,7 @@ import {
 } from '../../lib/logistics-dictionary';
 import { LocalFileUpload } from '../../components/v2/LocalFileUpload';
 
-export const CONTAINER_FEE_SUBJECTS = [
-  { value: 'BOOKING_FEE', label: '🚢 海运订舱费 (BOOKING_FEE)', badge: '整柜干线', defaultCurrency: 'USD' as CurrencyType },
-  { value: 'PORT_SURCHARGE', label: '⚓ 出口港杂费 (PORT_SURCHARGE)', badge: '港杂码头', defaultCurrency: 'CNY' as CurrencyType },
-  { value: 'TRUCKING_FEE', label: '🚛 出口国内拖车费 (TRUCKING_FEE)', badge: '国内拖车', defaultCurrency: 'CNY' as CurrencyType },
-  { value: 'CUSTOMS_FEE', label: '📄 出口报关行费用 (CUSTOMS_FEE)', badge: '报关报检', defaultCurrency: 'CNY' as CurrencyType },
-  { value: 'CLEARANCE_FEE', label: '🛃 目的港清关税费 (CLEARANCE_FEE)', badge: '海外清关', defaultCurrency: 'PHP' as CurrencyType },
-  { value: 'DEST_TRUCKING_FEE', label: '🚚 目的港送柜拖车费 (DEST_TRUCKING_FEE)', badge: '末端拖车', defaultCurrency: 'PHP' as CurrencyType },
-  { value: 'THC_OVERSTAY_FEE', label: '🔄 码头THC/超期滞箱费 (THC_OVERSTAY_FEE)', badge: '还柜异常', defaultCurrency: 'PHP' as CurrencyType },
-];
+import { CONTAINER_FEE_SUBJECTS } from '../../lib/container-fee-subjects';
 
 interface StageMeta {
   key: WaybillStatus;
@@ -210,6 +207,11 @@ const getStagesByOrderType = (orderType?: string): StageMeta[] => {
   ];
 };
 
+type EditableNumberField = 'quantity' | 'length' | 'width' | 'height' | 'unitWeight' | 'payableVolume' | 'receivableVolume' | 'receivableUnitPrice' | 'payableUnitPrice';
+type EditableWaybillItem = Omit<WaybillItem, EditableNumberField> & {
+  [Field in EditableNumberField]: WaybillItem[Field] | string;
+};
+
 export default function WaybillDetailView() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -253,11 +255,48 @@ export default function WaybillDetailView() {
   // Stage 2 (实测尺寸) State
   const [inboundDate, setInboundDate] = useState('');
   const [expressNo, setExpressNo] = useState('');
-  const [editableItems, setEditableItems] = useState<any[]>([]);
+  const [editableItems, setEditableItems] = useState<EditableWaybillItem[]>([]);
 
   // Stage 3 (装柜配载) State
   const [selectedContainerId, setSelectedContainerId] = useState('');
   const [newContainerNo, setNewContainerNo] = useState('');
+  const [newCarrierCode, setNewCarrierCode] = useState('');
+  const creatingFclContainer = waybill?.orderType === 'SEA_FCL' && !selectedContainerId && (
+    activeStageModal === 2 || (activeStageModal === 3 && !waybill.containerId && !newContainerNo.trim())
+  );
+  const carrierDirectory = useTrackingRead(oceanTrackingApi.carriers, creatingFclContainer);
+  const carrierOptions = carrierDirectory.pending || carrierDirectory.error ? [] : carrierDirectory.data ?? [];
+  const assignmentCarrier = carrierOptions.find(({ code }) => code === newCarrierCode)?.code;
+  const selectedFclContainer = containers.find(({ id }) => id === selectedContainerId)
+    ?? (waybill?.containerMaster?.id === selectedContainerId ? waybill?.containerMaster : undefined);
+  const newFclContainerFields = creatingFclContainer && (
+    <div className="space-y-3">
+      <label className="block text-xs font-semibold text-slate-700">
+        新建集装箱柜号
+        <input
+          value={newContainerNo}
+          onChange={(event) => {
+            setNewContainerNo(event.target.value);
+            setNewCarrierCode('');
+          }}
+          className="mt-1 w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-medium"
+        />
+      </label>
+      <label className="block text-xs font-semibold text-slate-700">
+        船司（选填）
+        <select
+          value={assignmentCarrier ?? ''}
+          onChange={(event) => setNewCarrierCode(event.target.value)}
+          disabled={!carrierOptions.length}
+          className="mt-1 w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-medium disabled:bg-slate-50"
+        >
+          <option value="">不指定船司</option>
+          {carrierOptions.map(({ code, name }) => <option key={code} value={code}>{name} ({code})</option>)}
+        </select>
+      </label>
+      <CarrierDirectoryNotice directory={carrierDirectory} />
+    </div>
+  );
   const [loadingDate, setLoadingDate] = useState('');
 
   // Stage 4 (干线启运) State
@@ -355,15 +394,17 @@ export default function WaybillDetailView() {
       toast.success('🎉 整柜协议总报价补录成功，利润总账已自动重新核算！');
       setFclQuotationModalOpen(false);
       loadData();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '补录协议报价失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '补录协议报价失败');
     } finally {
       setFclSubmitting(false);
     }
   };
 
-  const loadData = async () => {
+  const detailRevision = useRef(0);
+  const loadData = useCallback(async () => {
     if (!id) return;
+    const revision = ++detailRevision.current;
     setLoading(true);
     try {
       const [wbRes, contRes, chanRes, whRes] = await Promise.all([
@@ -372,6 +413,7 @@ export default function WaybillDetailView() {
         channelV2Api.list({ isActive: true }),
         originWarehouseV2Api.list({ isActive: true }),
       ]);
+      if (revision !== detailRevision.current) return;
 
       if (chanRes.data.success && chanRes.data.data) {
         setChannels(chanRes.data.data);
@@ -399,7 +441,7 @@ export default function WaybillDetailView() {
 
         setExpressNo(wb.expressNo || '');
         const rawItems = wb.items || [];
-        const normalizedItems = rawItems.map((it: any) => ({
+        const normalizedItems = rawItems.map((it) => ({
           ...it,
           estimatedQuantity: it.estimatedQuantity !== null && it.estimatedQuantity !== undefined ? it.estimatedQuantity : it.quantity,
           estimatedLength: it.estimatedLength !== null && it.estimatedLength !== undefined ? it.estimatedLength : it.length,
@@ -411,12 +453,14 @@ export default function WaybillDetailView() {
         setEditableItems(JSON.parse(JSON.stringify(normalizedItems)));
         setStage1Items(JSON.parse(JSON.stringify(normalizedItems)));
         setSelectedContainerId(wb.containerId || '');
+        setNewContainerNo('');
+        setNewCarrierCode('');
         setVesselVoyage(wb.containerMaster?.vesselVoyage || wb.voyageNumber || '');
         setInboundDate(wb.inboundDate ? new Date(wb.inboundDate).toISOString().slice(0, 10) : '');
         setSignedDate(wb.signedDate ? new Date(wb.signedDate).toISOString().slice(0, 10) : '');
         const initClearanceDate = wb.clearanceDate || wb.containerMaster?.clearanceDate;
         setClearanceDate(initClearanceDate ? new Date(initClearanceDate).toISOString().slice(0, 10) : '');
-        setInspectStatus((wb as any).inspectStatus || '正常放行');
+        setInspectStatus(wb.inspectStatus || '正常放行');
         setLoadingDate(
           wb.loadingDate
             ? new Date(wb.loadingDate).toISOString().slice(0, 10)
@@ -453,12 +497,15 @@ export default function WaybillDetailView() {
       if (contRes.data.success) {
         setContainers(contRes.data.data || []);
       }
-    } catch (err: any) {
-      toast.error('加载运单详情失败');
+    } catch {
+      if (revision === detailRevision.current) {
+        setWaybill(null);
+        toast.error('加载运单详情失败');
+      }
     } finally {
-      setLoading(false);
+      if (revision === detailRevision.current) setLoading(false);
     }
-  };
+  }, [id]);
 
   // Quick Create Container Modal (Stage 2)
   const [showQuickContainerModal, setShowQuickContainerModal] = useState(false);
@@ -512,13 +559,14 @@ export default function WaybillDetailView() {
         }
         setSelectedContainerId(newCont.id);
         setNewContainerNo('');
+        setNewCarrierCode('');
         setShowQuickContainerModal(false);
         setQuickContainerNo('');
         setQuickBlNumber('');
         setQuickBookingCost('');
       }
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '新建集装箱失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '新建集装箱失败');
     } finally {
       setIsCreatingContainer(false);
     }
@@ -551,7 +599,7 @@ export default function WaybillDetailView() {
     setStage1Items(stage1Items.filter((_, i) => i !== idx));
   };
 
-  const updateStage1Item = (idx: number, field: keyof WaybillItem, val: any) => {
+  const updateStage1Item = <K extends keyof WaybillItem>(idx: number, field: K, val: WaybillItem[K]) => {
     setStage1Items((prev) =>
       prev.map((it, i) => {
         if (i !== idx) return it;
@@ -595,8 +643,9 @@ export default function WaybillDetailView() {
   };
 
   useEffect(() => {
-    loadData();
-  }, [id]);
+    void loadData();
+    return () => { detailRevision.current += 1; };
+  }, [loadData]);
 
   // 一键复制派件指令 (格式化文本)
   const handleCopyDispatchInstruction = async () => {
@@ -639,8 +688,8 @@ export default function WaybillDetailView() {
       toast.success('海外收件人与派送信息已成功更新！');
       setShowOverseasEditModal(false);
       loadData();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '修改海外收件人失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '修改海外收件人失败');
     } finally {
       setSavingOverseas(false);
     }
@@ -721,8 +770,8 @@ export default function WaybillDetailView() {
       toast.success('阶段 1 客户预报信息与货物快照已成功更新！');
       setActiveStageModal(null);
       loadData();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '阶段 1 保存失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '阶段 1 保存失败');
     }
   };
 
@@ -734,24 +783,9 @@ export default function WaybillDetailView() {
     // 海运整柜 (SEA_FCL) 专用分支: 工厂装箱与直录柜号绑定
     if (waybill.orderType === 'SEA_FCL') {
       try {
-        let targetContainerId = selectedContainerId;
-
-        if (!targetContainerId && newContainerNo.trim()) {
-          const createCRes = await containerV2Api.create({
-            containerNo: newContainerNo.trim(),
-            blNumber: blNumber.trim() || undefined,
-            loadingDate: (inboundDate && String(inboundDate).trim()) ? inboundDate : new Date().toISOString().slice(0, 10),
-            status: 'LOADING',
-            originPort: waybill.originWarehouse || undefined,
-            destinationPort: waybill.destinationPort || undefined,
-          });
-          targetContainerId = createCRes.data.data.id;
-        }
-
-        const payload: any = {
+        const payload: Parameters<typeof waybillV2Api.assignFclContainer>[1] = {
           inboundDate: (inboundDate && String(inboundDate).trim()) ? inboundDate : (advanceStatus ? new Date().toISOString() : undefined),
           expressNo: expressNo.trim() || undefined,
-          containerId: targetContainerId || undefined,
           items: editableItems.map((item, idx) => {
             const orig = waybill.items?.find((i) => i.id === item.id) || (waybill.items ? waybill.items[idx] : undefined);
             const payableVol = item.payableVolume !== undefined && item.payableVolume !== null && String(item.payableVolume).trim() !== ''
@@ -778,24 +812,30 @@ export default function WaybillDetailView() {
             };
           }),
         };
+        if (advanceStatus) payload.status = 'INBOUND';
+        const assignment = {
+          ...payload, containerId: selectedContainerId || undefined,
+          containerNo: !selectedContainerId ? newContainerNo.trim() || undefined : undefined,
+          carrier: !selectedContainerId ? assignmentCarrier : undefined,
+          blNumber: blNumber.trim() || undefined,
+          loadingDate: (inboundDate && String(inboundDate).trim()) ? inboundDate : new Date().toISOString().slice(0, 10),
+          originPort: waybill.originWarehouse || undefined, destinationPort: waybill.destinationPort || undefined,
+        };
+        if (!assignment.containerId && !assignment.containerNo) throw new Error('请选择集装箱或填写新柜号');
+        await waybillV2Api.assignFclContainer(waybill.id, assignment);
 
-        if (advanceStatus) {
-          payload.status = 'INBOUND';
-        }
-
-        await waybillV2Api.update(waybill.id, payload);
         toast.success(advanceStatus ? '阶段 2 产地装箱完成，已绑定集装箱并流转至【产地装箱 (INBOUND)】！' : '产地装箱信息已成功更新！');
         setActiveStageModal(null);
         loadData();
-      } catch (err: any) {
-        toast.error(err.response?.data?.error || '阶段 2 产地装箱保存失败');
+      } catch (err) {
+        toast.error(getApiErrorField(err, 'error') || '阶段 2 产地装箱保存失败');
       }
       return;
     }
 
     // 散货拼箱与空运通用分支
     try {
-      const payload: any = {
+      const payload: Parameters<typeof waybillV2Api.update>[1] = {
         inboundDate: (inboundDate && String(inboundDate).trim()) ? inboundDate : (advanceStatus ? new Date().toISOString() : undefined),
         expressNo: expressNo.trim() || undefined,
         items: editableItems.map((item, idx) => {
@@ -832,8 +872,8 @@ export default function WaybillDetailView() {
       toast.success(advanceStatus ? '阶段 2 实测核量已保存，运单流转至【已入库】！' : '阶段 2 实测尺寸与件数数据已成功更新！');
       setActiveStageModal(null);
       loadData();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '阶段 2 保存失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '阶段 2 保存失败');
     }
   };
 
@@ -873,7 +913,7 @@ export default function WaybillDetailView() {
       }
 
       try {
-        const payload: any = {
+        const payload: Parameters<typeof waybillV2Api.update>[1] = {
           expressNo: expressNo.trim(),
           forwarderChannel: forwarderChannel?.trim() || undefined,
           loadingDate: loadingDate ? new Date(loadingDate).toISOString() : (advanceStatus ? new Date().toISOString() : undefined),
@@ -888,8 +928,8 @@ export default function WaybillDetailView() {
         toast.success(advanceStatus ? '阶段 3 仓库发货完成，运单流转至【已发货 (LOADED)】！' : '发货运单信息已成功更新！');
         setActiveStageModal(null);
         loadData();
-      } catch (err: any) {
-        toast.error(err.response?.data?.error || '阶段 3 发货保存失败');
+      } catch (err) {
+        toast.error(getApiErrorField(err, 'error') || '阶段 3 发货保存失败');
       }
       return;
     }
@@ -897,47 +937,24 @@ export default function WaybillDetailView() {
     // 海运整柜 (SEA_FCL) 专用分支: 进港报关确认
     if (waybill.orderType === 'SEA_FCL') {
       try {
-        let targetContainerId = waybill.containerId || selectedContainerId;
-
-        const validLoadingDate = (loadingDate && String(loadingDate).trim())
-          ? new Date(loadingDate).toISOString()
-          : (advanceStatus ? new Date().toISOString() : undefined);
-
-        if (!targetContainerId && newContainerNo.trim()) {
-          const createCRes = await containerV2Api.create({
-            containerNo: newContainerNo.trim(),
-            blNumber: blNumber.trim() || undefined,
-            loadingDate: validLoadingDate || new Date().toISOString(),
-            status: 'LOADING',
-            originPort: waybill.originWarehouse || undefined,
-            destinationPort: waybill.destinationPort || undefined,
-          });
-          targetContainerId = createCRes.data.data.id;
-        }
-
-        // Update container loadingDate if container exists
-        if (targetContainerId && validLoadingDate) {
-          await containerV2Api.update(targetContainerId, {
-            loadingDate: validLoadingDate,
-          });
-        }
-
-        const updatePayload: any = {
-          containerId: targetContainerId || undefined,
-          loadingDate: validLoadingDate,
+        const validLoadingDate = (loadingDate && String(loadingDate).trim()) ? new Date(loadingDate).toISOString() : (advanceStatus ? new Date().toISOString() : undefined);
+        const containerId = waybill.containerId || selectedContainerId || undefined;
+        const assignment: Parameters<typeof waybillV2Api.assignFclContainer>[1] = {
+          containerId,
+          containerNo: !containerId ? newContainerNo.trim() || undefined : undefined,
+          carrier: !containerId ? assignmentCarrier : undefined,
+          blNumber: blNumber.trim() || undefined, loadingDate: validLoadingDate,
+          originPort: waybill.originWarehouse || undefined, destinationPort: waybill.destinationPort || undefined,
+          status: advanceStatus ? 'LOADED' : undefined,
         };
-
-        if (advanceStatus) {
-          updatePayload.status = 'LOADED';
-        }
-
-        await waybillV2Api.update(waybill.id, updatePayload);
+        if (!assignment.containerId && !assignment.containerNo) throw new Error('请选择集装箱或填写新柜号');
+        await waybillV2Api.assignFclContainer(waybill.id, assignment);
 
         toast.success(advanceStatus ? '阶段 3 进港报关完成，运单流转至【进港报关 (LOADED)】！' : '进港报关数据已成功更新！');
         setActiveStageModal(null);
         loadData();
-      } catch (err: any) {
-        toast.error(err.response?.data?.error || '阶段 3 进港报关保存失败');
+      } catch (err) {
+        toast.error(getApiErrorField(err, 'error') || '阶段 3 进港报关保存失败');
       }
       return;
     }
@@ -965,8 +982,8 @@ export default function WaybillDetailView() {
       toast.success(advanceStatus ? '阶段 3 装柜配载成功，运单流转至【已装柜】！' : '装载集装箱已重新指定！');
       setActiveStageModal(null);
       loadData();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '阶段 3 装柜失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '阶段 3 装柜失败');
     }
   };
 
@@ -985,7 +1002,7 @@ export default function WaybillDetailView() {
     // 空运专用分支
     if (waybill.orderType === 'AIR') {
       try {
-        const payload: any = {
+        const payload: Parameters<typeof waybillV2Api.update>[1] = {
           clearanceDate: clearanceDate ? new Date(clearanceDate).toISOString() : (advanceStatus ? new Date().toISOString() : undefined),
         };
 
@@ -997,8 +1014,8 @@ export default function WaybillDetailView() {
         toast.success(advanceStatus ? '阶段 4 到海外仓节点已记录，运单流转至【到海外仓 (IN_TRANSIT)】！' : '到达海外仓信息已更新！');
         setActiveStageModal(null);
         loadData();
-      } catch (err: any) {
-        toast.error(err.response?.data?.error || '阶段 4 保存失败');
+      } catch (err) {
+        toast.error(getApiErrorField(err, 'error') || '阶段 4 保存失败');
       }
       return;
     }
@@ -1010,7 +1027,7 @@ export default function WaybillDetailView() {
     }
 
     try {
-      const payload: any = {
+      const payload: Parameters<typeof waybillV2Api.update>[1] = {
         voyageNumber: vesselVoyage.trim() || undefined,
       };
       if (advanceStatus) {
@@ -1032,8 +1049,8 @@ export default function WaybillDetailView() {
       toast.success(advanceStatus ? '阶段 4 启运节点已记录，运单流转至【在途中】！' : '船期航次信息已更新！');
       setActiveStageModal(null);
       loadData();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '阶段 4 更新失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '阶段 4 更新失败');
     }
   };
 
@@ -1060,9 +1077,9 @@ export default function WaybillDetailView() {
     // 空运专用分支
     if (waybill.orderType === 'AIR') {
       try {
-        const payload: any = {};
+        const payload: Parameters<typeof waybillV2Api.update>[1] = {};
         if (advanceStatus) {
-          payload.status = 'DISPATCHING' as any;
+          payload.status = 'DISPATCHING';
         }
         if (note?.trim()) {
           payload.note = note.trim();
@@ -1072,8 +1089,8 @@ export default function WaybillDetailView() {
         toast.success(advanceStatus ? '阶段 5 海外派送中已记录，运单流转至【海外派送 (DISPATCHING)】！' : '派送信息已更新！');
         setActiveStageModal(null);
         loadData();
-      } catch (err: any) {
-        toast.error(err.response?.data?.error || '阶段 5 更新失败');
+      } catch (err) {
+        toast.error(getApiErrorField(err, 'error') || '阶段 5 更新失败');
       }
       return;
     }
@@ -1105,7 +1122,7 @@ export default function WaybillDetailView() {
     try {
       const formattedClearanceDate = clearanceDate ? new Date(clearanceDate).toISOString() : (advanceStatus ? new Date().toISOString() : undefined);
 
-      const waybillPayload: any = {
+      const waybillPayload: Parameters<typeof waybillV2Api.update>[1] = {
         clearanceDate: formattedClearanceDate,
       };
       if (advanceStatus) {
@@ -1138,8 +1155,8 @@ export default function WaybillDetailView() {
       toast.success(advanceStatus ? '阶段 5 清关放行已记录，运单流转至【海外拆派中】！' : '清关水单信息已更新！');
       setActiveStageModal(null);
       loadData();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '阶段 5 清关更新失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '阶段 5 清关更新失败');
     }
   };
 
@@ -1191,8 +1208,8 @@ export default function WaybillDetailView() {
       toast.success('🎉 阶段 6 已签收完结！运单全生命周期流转圆满结束，财务锁定！');
       setActiveStageModal(null);
       loadData();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '阶段 6 签收失败');
+    } catch (err) {
+      toast.error(getApiErrorField(err, 'error') || '阶段 6 签收失败');
     }
   };
 
@@ -1237,7 +1254,7 @@ export default function WaybillDetailView() {
       }
       setShowFeeModal(false);
       loadData();
-    } catch (err: any) {
+    } catch {
       toast.error('添加费用失败');
     }
   };
@@ -1254,7 +1271,7 @@ export default function WaybillDetailView() {
         toast.success('杂费已删除');
       }
       loadData();
-    } catch (err: any) {
+    } catch {
       toast.error('删除费用失败');
     }
   };
@@ -1281,7 +1298,7 @@ export default function WaybillDetailView() {
       setShowAttachModal(false);
       setAttachFiles([]);
       loadData();
-    } catch (err: any) {
+    } catch {
       toast.error('上传附件失败');
     }
   };
@@ -1292,7 +1309,7 @@ export default function WaybillDetailView() {
       await financeV2Api.deleteAttachment(attId);
       toast.success('附件已删除');
       loadData();
-    } catch (err: any) {
+    } catch {
       toast.error('删除附件失败');
     }
   };
@@ -1341,83 +1358,35 @@ export default function WaybillDetailView() {
   }
   const currentStage = stages[currentStageIdx] || stages[0];
 
-  // Rollback Stage Handler (Waterfall Truncation & Container Cascade)
   const handleRollback = async (targetStageIdx: number) => {
     const targetStage = stages[targetStageIdx];
-    if (!targetStage || !waybill) return;
+    if (!targetStage) return;
 
-    let confirmMsg = `确认将运单状态回退至【${targetStage.label}】？\n系统将自动清空此阶段之后的所有流转数据（如开船、清关或签收时间），确保数据干净一致。`;
+    const isSingleWaybillUnbind = targetStage.stageNum <= 2 && Boolean(waybill.containerId);
+    const isSharedRollback = waybill.orderType === 'SEA_LCL' && Boolean(waybill.containerId)
+      && targetStage.stageNum >= 3 && targetStage.stageNum <= 5;
+    const containerName = waybill.containerMaster?.containerNo || '集装箱';
+    let confirmMsg = `确认将运单状态回退至【${targetStage.label}】？\n系统将自动清空目标阶段之后的流转数据。`;
 
-    // 针对海运拼箱且已装柜的干线回退 (阶段 3/4)
-    if (waybill.orderType === 'SEA_LCL' && waybill.containerId && targetStageIdx >= 2) {
-      confirmMsg = `⚠️ 货柜级广播联动警告：\n当前运单已装载于货柜【${waybill.containerMaster?.containerNo || '集装箱'}】。\n回退至【${targetStage.label}】将同步将该货柜及柜内处于更高阶段的所有拼箱运单回退至此状态，并清空后续干线/清关时间。\n\n是否确认整柜同步回退？`;
-    } else if (targetStageIdx <= 1 && waybill.containerId) {
-      confirmMsg = `⚠️ 单票掏箱与解绑确认：\n确认将当前运单回退至【${targetStage.label}】？\n此操作将单独把当前这 1 票货物从货柜【${waybill.containerMaster?.containerNo || '集装箱'}】中解绑移出（掏箱退仓），清空后续装柜与干线数据。\n同柜其余运单不受任何影响。`;
+    if (isSharedRollback) {
+      confirmMsg = `⚠️ 货柜级广播联动警告：\n回退至【${targetStage.label}】将同步回退当前运单、货柜【${containerName}】以及同柜处于更高阶段的拼箱运单，并清空各自目标阶段之后的流转数据。\n\n是否确认整柜同步回退？`;
+    } else if (isSingleWaybillUnbind) {
+      confirmMsg = `⚠️ 单票掏箱与解绑确认：\n确认将当前运单回退至【${targetStage.label}】？\n此操作仅将当前运单从货柜【${containerName}】解绑，并清空目标阶段之后的流转数据。\n同柜其余运单的状态及货柜状态保持不变。`;
     }
 
-    if (!confirm(confirmMsg)) {
-      return;
-    }
+    if (!window.confirm(confirmMsg)) return;
 
     try {
-      // 构造阶段水位线截断清空 Payload
-      const payload: any = {
+      await waybillV2Api.rollback(waybill.id, {
         status: targetStage.key,
-      };
-
-      if (targetStageIdx === 0) {
-        // 回退至阶段 1 (DRAFT): 清空入库、装柜、开船、清关、签收，并单票解绑货柜
-        payload.containerId = null;
-        payload.inboundDate = null;
-        payload.loadingDate = null;
-        payload.sailingDate = null;
-        payload.clearanceDate = null;
-        payload.signedDate = null;
-        payload.voyageNumber = null;
-        payload.expressNo = null;
-      } else if (targetStageIdx === 1) {
-        // 回退至阶段 2 (INBOUND): 保留实测尺寸重量，清空装柜、开船、清关、签收，并单票解绑货柜
-        payload.containerId = null;
-        payload.loadingDate = null;
-        payload.sailingDate = null;
-        payload.clearanceDate = null;
-        payload.signedDate = null;
-        payload.voyageNumber = null;
-      } else if (targetStageIdx === 2) {
-        // 回退至阶段 3 (LOADED): 清空开船、清关、签收
-        payload.sailingDate = null;
-        payload.clearanceDate = null;
-        payload.signedDate = null;
-        payload.voyageNumber = null;
-
-        // 若为拼箱整柜广播，同步将货柜自身状态回退为 LOADING
-        if (waybill.containerId) {
-          await containerV2Api.update(waybill.containerId, {
-            status: 'LOADING',
-          });
-        }
-      } else if (targetStageIdx === 3) {
-        // 回退至阶段 4 (IN_TRANSIT): 清空清关、签收
-        payload.clearanceDate = null;
-        payload.signedDate = null;
-
-        // 若为拼箱整柜广播，同步将货柜自身状态回退为 SAILING
-        if (waybill.containerId) {
-          await containerV2Api.update(waybill.containerId, {
-            status: 'SAILING',
-          });
-        }
-      } else if (targetStageIdx === 4) {
-        // 回退至阶段 5 (DISPATCHING): 清空签收时间
-        payload.signedDate = null;
-      }
-
-      await waybillV2Api.update(waybill.id, payload);
-      toast.success(`运单已成功回退至【${targetStage.label}】，后续流转数据已彻底清理！`);
+        ...(isSharedRollback ? { confirmSharedRollback: true } : {}),
+      });
+      toast.success(`运单已成功回退至【${targetStage.label}】`);
       setActiveStageModal(null);
-      loadData();
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || '状态回退失败');
+      void loadData();
+    } catch (err) {
+      const message = isAxiosError<{ error?: string }>(err) ? err.response?.data?.error : undefined;
+      toast.error(message || '状态回退失败');
     }
   };
 
@@ -2172,12 +2141,12 @@ export default function WaybillDetailView() {
                     </p>
                   </div>
                   <div>
-                    <span className="text-indigo-500">开船日 / ETA</span>
+                    <span className="text-indigo-500">开船日 / {waybill.containerMaster.actualArrivalDate ? '实际到港 ATA' : '预计到港 ETA'}</span>
                     <p className="font-semibold text-indigo-900">
                       {waybill.containerMaster.sailingDate
                         ? new Date(waybill.containerMaster.sailingDate).toISOString().slice(0, 10)
-                        : '-'} ➔ {waybill.containerMaster.eta
-                        ? new Date(waybill.containerMaster.eta).toISOString().slice(0, 10)
+                        : '-'} ➔ {(waybill.containerMaster.actualArrivalDate || waybill.containerMaster.eta)
+                        ? new Date((waybill.containerMaster.actualArrivalDate || waybill.containerMaster.eta)!).toISOString().slice(0, 10)
                         : '-'}
                     </p>
                   </div>
@@ -2255,8 +2224,8 @@ export default function WaybillDetailView() {
                             src={att.fileUrl}
                             alt={att.fileName || '凭证图片'}
                             className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-                            onError={(e: any) => {
-                              e.target.style.display = 'none';
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
                             }}
                           />
                         ) : isPdf ? (
@@ -2373,7 +2342,7 @@ export default function WaybillDetailView() {
                   ¥{' '}
                   {(() => {
                     const isFcl = waybill.orderType === 'SEA_FCL';
-                    const cFees = isFcl && waybill.containerMaster?.fees ? (waybill.containerMaster.fees as any[]) : [];
+                    const cFees = isFcl && waybill.containerMaster?.fees ? waybill.containerMaster.fees : [];
                     const cFeesSum = cFees.reduce((sum, f) => sum + Number(f.amountInCny || f.amount || 0), 0);
                     return (Number(waybill.payableAmount || 0) + cFeesSum).toFixed(2);
                   })()}
@@ -2393,7 +2362,7 @@ export default function WaybillDetailView() {
                   className={`text-xl font-bold ${
                     (() => {
                       const isFcl = waybill.orderType === 'SEA_FCL';
-                      const cFees = isFcl && waybill.containerMaster?.fees ? (waybill.containerMaster.fees as any[]) : [];
+                      const cFees = isFcl && waybill.containerMaster?.fees ? waybill.containerMaster.fees : [];
                       const cFeesSum = cFees.reduce((sum, f) => sum + Number(f.amountInCny || f.amount || 0), 0);
                       const effProfit = Number(waybill.receivableAmount || 0) - (Number(waybill.payableAmount || 0) + cFeesSum);
                       return effProfit < 0 ? 'text-rose-400' : 'text-amber-400';
@@ -2403,7 +2372,7 @@ export default function WaybillDetailView() {
                   ¥{' '}
                   {(() => {
                     const isFcl = waybill.orderType === 'SEA_FCL';
-                    const cFees = isFcl && waybill.containerMaster?.fees ? (waybill.containerMaster.fees as any[]) : [];
+                    const cFees = isFcl && waybill.containerMaster?.fees ? waybill.containerMaster.fees : [];
                     const cFeesSum = cFees.reduce((sum, f) => sum + Number(f.amountInCny || f.amount || 0), 0);
                     const effProfit = Number(waybill.receivableAmount || 0) - (Number(waybill.payableAmount || 0) + cFeesSum);
                     return effProfit.toFixed(2);
@@ -2442,7 +2411,7 @@ export default function WaybillDetailView() {
 
               {/* 渲染海运整柜(SEA_FCL)专属穿透干线成本 ContainerFee */}
               {waybill.orderType === 'SEA_FCL' &&
-                (waybill.containerMaster?.fees || []).map((f: any) => {
+                (waybill.containerMaster?.fees || []).map((f) => {
                   const subInfo = CONTAINER_FEE_SUBJECTS.find((s) => s.value === f.feeSubject);
                   const isOverstay = f.feeSubject === 'THC_OVERSTAY_FEE';
                   return (
@@ -3201,7 +3170,10 @@ export default function WaybillDetailView() {
                         value={selectedContainerId}
                         onChange={(e) => {
                           setSelectedContainerId(e.target.value);
-                          if (e.target.value) setNewContainerNo('');
+                          if (e.target.value) {
+                            setNewContainerNo('');
+                            setNewCarrierCode('');
+                          }
                         }}
                         className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-medium focus:ring-2 focus:ring-blue-500"
                       >
@@ -3213,6 +3185,10 @@ export default function WaybillDetailView() {
                         ))}
                       </select>
                     </div>
+                    {newFclContainerFields}
+                    {selectedFclContainer?.carrier && (
+                      <p className="text-xs text-slate-700">现有船司：{selectedFclContainer.carrier}</p>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -3583,8 +3559,14 @@ export default function WaybillDetailView() {
                   <div className="text-xs text-slate-700 space-y-1 font-mono">
                     <div className="flex justify-between">
                       <span className="text-slate-500">集装箱柜号:</span>
-                      <span className="font-bold text-blue-950">{waybill.containerMaster?.containerNo || newContainerNo || '产地装箱待绑定'}</span>
+                      <span className="font-bold text-blue-950">{waybill.containerMaster?.containerNo || selectedFclContainer?.containerNo || newContainerNo || '产地装箱待绑定'}</span>
                     </div>
+                    {(waybill.containerMaster?.carrier || selectedFclContainer?.carrier) && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">现有船司:</span>
+                        <span className="font-bold">{waybill.containerMaster?.carrier || selectedFclContainer?.carrier}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between">
                       <span className="text-slate-500">国内起运港:</span>
                       <span className="font-bold">{waybill.originWarehouse || '--'}</span>
@@ -3596,6 +3578,10 @@ export default function WaybillDetailView() {
                   </div>
                 </div>
 
+                {newFclContainerFields}
+                {selectedFclContainer?.carrier && (
+                  <p className="text-xs text-slate-700">现有船司：{selectedFclContainer.carrier}</p>
+                )}
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     码头还重/进港日期
@@ -4341,7 +4327,7 @@ export default function WaybillDetailView() {
                     <label className="block text-xs font-semibold text-slate-700 mb-1">收支方向</label>
                     <select
                       value={feeDirection}
-                      onChange={(e) => setFeeDirection(e.target.value as any)}
+                      onChange={(e) => setFeeDirection(e.target.value as typeof feeDirection)}
                       className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold"
                     >
                       <option value="RECEIVABLE">+ 应收客户 (额外加收)</option>
@@ -4356,7 +4342,7 @@ export default function WaybillDetailView() {
                   <label className="block text-xs font-semibold text-slate-700 mb-1">币种</label>
                   <select
                     value={feeCurrency}
-                    onChange={(e) => handleFeeCurrencyChange(e.target.value as any)}
+                    onChange={(e) => handleFeeCurrencyChange(e.target.value as CurrencyType)}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs"
                   >
                     <option value="CNY">¥ 人民币 (CNY)</option>
@@ -4481,7 +4467,7 @@ export default function WaybillDetailView() {
                 <label className="block text-xs font-semibold text-slate-700 mb-1">凭证分类</label>
                 <select
                   value={attachmentType}
-                  onChange={(e) => setAttachmentType(e.target.value as any)}
+                  onChange={(e) => setAttachmentType(e.target.value as AttachmentType)}
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold"
                 >
                   <option value="PICKUP_SCREENSHOT">送仓叫车/提货截图</option>

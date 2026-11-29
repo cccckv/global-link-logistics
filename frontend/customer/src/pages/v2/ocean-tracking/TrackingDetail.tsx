@@ -21,7 +21,8 @@ const emptyTimeline = {
   UNKNOWN: '订阅结果待核对，请勿重复发起。',
 } as const satisfies Record<OceanTrackingRecord['state'], string>;
 
-export function TrackingDetail({ id, canWrite, preferredContainer, routeContext, onReconciled }: {
+export function TrackingDetail({ id, canWrite, preferredContainer, routeContext, onReconciled, embedded = false }: {
+  readonly embedded?: boolean;
   readonly id: string;
   readonly canWrite: boolean;
   readonly preferredContainer?: string;
@@ -63,13 +64,16 @@ export function TrackingDetail({ id, canWrite, preferredContainer, routeContext,
   const failure = reconcileError ?? error;
 
   return (
-    <section aria-labelledby="ocean-tracking-detail" className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 [overflow-wrap:anywhere]">
+    <section aria-labelledby="ocean-tracking-detail" className={embedded ? 'min-w-0 space-y-4 [overflow-wrap:anywhere]' : 'space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 [overflow-wrap:anywhere]'}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 id="ocean-tracking-detail" className="font-bold">
+          <h2 id="ocean-tracking-detail" className="text-sm font-bold sm:text-base">
             {record ? `${oceanTrackingTypes[record.type]} ${record.number}` : '跟踪详情'}
           </h2>
-          {record && <p className="mt-1 text-sm text-slate-600">{record.carrier} · {subscriptionStates[record.state]}</p>}
+          {record && <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+            <span className="rounded-md bg-slate-100 px-2 py-1 font-medium text-slate-600">{record.carrier}</span>
+            <span className={`rounded-md px-2 py-1 font-medium ${record.state === 'ACTIVE' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{subscriptionStates[record.state]}</span>
+          </div>}
         </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" className={buttonClass} disabled={pending || reconciling} onClick={() => {
@@ -88,13 +92,14 @@ export function TrackingDetail({ id, canWrite, preferredContainer, routeContext,
       {failure && <p role="alert" className="text-sm text-red-700">{failure}{record && ' 正在显示上次读取的详情。'}</p>}
       {record && (
         <div className="min-w-0 space-y-4 [container:ocean-detail/inline-size]">
-          <p className="text-sm text-slate-600">
+          <p className="border-t border-slate-100 pt-3 text-xs leading-5 text-slate-400">
             来源更新时间 {record.sourceUpdated
               ? <time dateTime={record.sourceUpdated.replace(' ', 'T')}>{record.sourceUpdated}</time>
               : '未提供'}
           </p>
           <div className="grid items-start gap-4 [@container_ocean-detail_(min-width:48rem)]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-            <section aria-label="货柜动态" className="min-w-0 space-y-4">
+            <section aria-label="货柜动态" className="min-w-0 space-y-4 rounded-xl bg-slate-50/70 p-4">
+              <h3 className="text-xs font-bold text-slate-700">运输时间线</h3>
               {container ? (
                 <>
                   {!preferredContainer && <label className="block max-w-xs space-y-2 text-sm font-medium">
@@ -119,15 +124,15 @@ function ContainerTimeline({ events }: { readonly events: readonly TrackingEvent
   if (!events.length) return <p className="text-sm text-slate-600">此货柜暂无动态。</p>;
   const sortedEvents = [...events].sort((left, right) => left.time.localeCompare(right.time));
   return (
-    <ol aria-label="货柜时间线" className="space-y-4 border-l border-slate-200 pl-4">
+    <ol aria-label="货柜时间线" className="ml-1 space-y-5 border-l border-slate-200 pl-5">
       {sortedEvents.map((event, index) => (
-        <li key={`${event.id ?? event.code}-${event.time}-${index}`} className="relative space-y-1 before:absolute before:-left-5 before:top-2 before:size-2 before:rounded-full before:bg-indigo-600">
+        <li key={`${event.id ?? event.code}-${event.time}-${index}`} className="relative space-y-1 before:absolute before:-left-[25px] before:top-1.5 before:size-2 before:rounded-full before:bg-indigo-500 before:ring-4 before:ring-white">
           <p className="text-sm font-semibold text-slate-900">{event.label}</p>
-          <p className="flex flex-wrap items-baseline gap-x-2 text-sm text-slate-600">
+          <p className="flex flex-wrap items-baseline gap-x-2 text-xs leading-5 text-slate-500">
             <span className="font-medium">{eventTimes[event.timeKind]}</span>
             <time dateTime={event.time.replace(' ', 'T')}>{event.time}</time>
           </p>
-          {event.location && <p className="text-sm text-slate-600">{event.location}</p>}
+          {event.location && <p className="text-xs leading-5 text-slate-500">{event.location}</p>}
           {(event.vessel || event.voyage) && (
             <p className="text-sm text-slate-600">{[event.vessel, event.voyage].filter(Boolean).join(' / ')}</p>
           )}

@@ -242,6 +242,41 @@ async function withBatchRoutes(run: (fixture: {
   }
 }
 
+test('container bill binding preserves transport identity and the retired bill-writing route is absent', async () => {
+  await withBatchRoutes(async ({ db, app, key, headers, calls }) => {
+    const ids: string[] = [];
+    try {
+      for (const currentBill of [null, `CURRENT-${key}`]) {
+        const container = await db.containerMaster.create({ data: {
+          containerNo: `BOX-${key}-${ids.length}`, blNumber: currentBill,
+        } });
+        ids.push(container.id);
+        const url = `/api/v2/ocean-tracking/containers/${container.id}`;
+        const retired = await app.inject({ method: 'POST', url: `${url}/bind-current-bill`,
+          headers: headers('ADMIN'), payload: { bill: `UNMATCHED-${key}` } });
+        assert.equal(retired.statusCode, 404);
+        const subscription = await db.oceanTrackingSubscription.create({ data: {
+          shipmentKey: `local-${container.id}`, type: 'BL', number: `HISTORICAL-${key}-${ids.length}`,
+          specified: container.containerNo, carrier: 'TEST', state: 'ACTIVE', billId: `bill-${container.id}`,
+        } });
+        const path = `${url}/bill-candidates/${subscription.id}/bind`;
+        for (const role of [undefined, 'CUSTOMER']) {
+          const denied = await app.inject({ method: 'POST', url: path, headers: headers(role) });
+          assert.equal(denied.statusCode, role ? 403 : 401);
+        }
+        const bound = await app.inject({ method: 'POST', url: path, headers: headers('ADMIN') });
+        assert.equal(bound.statusCode, 200);
+        assert.equal((await db.oceanTrackingSubscription.findUniqueOrThrow({ where: { id: subscription.id } })).containerId, container.id);
+        assert.equal((await db.containerMaster.findUniqueOrThrow({ where: { id: container.id } })).blNumber, currentBill);
+      }
+      assert.equal(calls.length, 0);
+    } finally {
+      await db.oceanTrackingSubscription.deleteMany({ where: { number: { contains: key } } });
+      await db.containerMaster.deleteMany({ where: { id: { in: ids } } });
+    }
+  });
+});
+
 function batchRows(response: { statusCode: number; json<T>(): T }): readonly BatchReply[] {
   assert.equal(response.statusCode, 200);
   return response.json<{ data: { rows: BatchReply[] } }>().data.rows;

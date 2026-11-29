@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import type { OceanTrackingSubscription, PrismaClient } from '@prisma/client';
 import { OceanProviderError } from './provider';
 import type { BatchSubscriptionResult, OceanTrackingProvider, SubscriptionInput } from './provider';
-import { findOceanBlOverlap, foldOceanIdentifier as folded, lockOceanSubscriptionScopes,
+import { coversContainer, findOceanBlOverlap, foldOceanIdentifier as folded, lockOceanSubscriptionScopes,
   normalizeOceanIdentifier as normalize } from './transport-storage';
 
 export class OceanTrackingError extends Error {
@@ -226,6 +226,32 @@ const transactionOptions = { isolationLevel: 'ReadCommitted' } as const;
 
 export class OceanSubscriptionWriter {
   constructor(private readonly db: PrismaClient, private readonly provider: OceanClient) {}
+
+  async billCandidates(containerId: string) {
+    const container = await this.db.containerMaster.findUnique({ where: { id: containerId } });
+    if (!container) throw new OceanTrackingError(404, '货柜不存在');
+    const box = normalize(container.containerNo);
+    if (!box) return [];
+    return this.db.$queryRaw<{ id: string; number: string; carrier: string; bound: boolean }[]>`
+      SELECT "id", "number", "carrier", ("containerId" IS NOT NULL) AS bound FROM "OceanTrackingSubscription"
+      WHERE "type" = 'BL' AND "state" = 'ACTIVE' AND btrim("billId") <> '' AND btrim("number") <> ''
+        AND ("containerId" IS NULL OR "containerId" = ${containerId}) AND (
+          ${folded(Prisma.sql`"specified"`)} = ${box} OR (coalesce(btrim("specified"), '') = '' AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof("detail"->'containers') = 'array' THEN "detail"->'containers' ELSE '[]'::jsonb END) AS item
+            WHERE ${folded(Prisma.sql`item->>'number'`)} = ${box}))) ORDER BY "createdAt" DESC, "id"`;
+  }
+
+  async bindCandidate(containerId: string, id: string) {
+    return this.db.$transaction(async tx => {
+      const container = await tx.containerMaster.findUnique({ where: { id: containerId } });
+      const row = await tx.oceanTrackingSubscription.findUnique({ where: { id } });
+      if (!container || !row || row.type !== 'BL' || !row.billId?.trim() || !row.number.trim() || !container.containerNo.trim() || !coversContainer(row, normalize(container.containerNo)) || (row.containerId && row.containerId !== containerId)) {
+        throw new OceanTrackingError(409, '提单与货柜不匹配或已关联其他货柜，请刷新');
+      }
+      if (!row.containerId) await tx.oceanTrackingSubscription.update({ where: { id }, data: { containerId } });
+      return { id };
+    }, { isolationLevel: 'Serializable' });
+  }
 
   async resolveSingle(row: OceanTrackingSubscription): Promise<OceanTrackingSubscription> {
     if (row.state !== 'DUPLICATE') return row;

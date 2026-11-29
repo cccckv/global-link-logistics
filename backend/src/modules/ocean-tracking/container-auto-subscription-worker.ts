@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { LocalCarriers } from './local-carriers';
 import { Prisma, PrismaClient, type ContainerAutoSubscriptionClaim } from '@prisma/client';
 import { submitContainerBlSubscription } from './container-bl-subscription';
 import { OceanProviderError, OceanTrackingProvider, type BatchSubscriptionResult } from './provider';
@@ -147,7 +148,7 @@ export function installContainerAutoSubscriptionWorker(app: FastifyInstance, dep
   const secret = process.env.OCEAN_TRACKING_SECRET;
   if (!companyCode || !secret) return;
   const db = dependencies.db ?? new PrismaClient();
-  const provider = dependencies.provider ?? new OceanTrackingProvider({ companyCode, secret });
+  const provider = dependencies.provider ?? new OceanTrackingProvider({ companyCode, secret }, new LocalCarriers(db));
   const reconcile = dependencies.reconcile ?? ((id: string) => new OceanTrackingService(db, provider).reconcile(id, true));
   const worker = new ContainerAutoSubscriptionWorker(db, provider, reconcile);
   const reportFailure = () => app.log.error('Container automatic ocean subscription processing failed');

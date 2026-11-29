@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { PrismaClient } from '@prisma/client';
+import { LocalCarriers } from './local-carriers';
 import { authorize } from '../../lib/auth';
 import { getUserFromRequest } from '../../lib/jwt';
 import { lookupCustomerWaybillContainer } from './customer-lookup';
@@ -39,7 +40,15 @@ export async function oceanTrackingRoutes(app: FastifyInstance, options: { servi
   const db = options.service ? undefined : new PrismaClient();
   const provider = new OceanTrackingProvider({
     companyCode: process.env.OCEAN_TRACKING_COMPANY_CODE ?? '', secret: process.env.OCEAN_TRACKING_SECRET ?? '',
-  });
+  }, db ? new LocalCarriers(db) : undefined);
+  let refreshing: Promise<void> | undefined;
+  const refresh = () => refreshing ??= provider.refreshCarrierDirectory().catch(() => {
+    app.log.warn('Carrier directory synchronization failed; keeping last successful list');
+  }).finally(() => { refreshing = undefined; });
+  const syncEnabled = db && process.env.OCEAN_TRACKING_COMPANY_CODE && process.env.OCEAN_TRACKING_SECRET;
+  if (syncEnabled) app.addHook('onReady', async () => { await refresh(); });
+  const carrierTimer = syncEnabled ? setInterval(refresh, 5 * 60_000) : undefined;
+  carrierTimer?.unref();
   const service = options.service ?? new OceanTrackingService(db ?? new PrismaClient(), provider);
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof OceanTrackingError || error instanceof OceanTrackingWorkbookError) {
@@ -116,6 +125,9 @@ export async function oceanTrackingRoutes(app: FastifyInstance, options: { servi
     return { data: await service.summarizeContainers(request.body.containerIds) };
   });
   const base = '/api/v2/ocean-tracking/subscriptions';
+  const candidates = `${trackingPath}/containers/:id/bill-candidates`;
+  app.get<{ Params: { id: string } }>(candidates, { onRequest: write }, async request => ({ data: await service.subscriptions.billCandidates(request.params.id) }));
+  app.post<{ Params: { id: string; subscriptionId: string } }>(`${candidates}/:subscriptionId/bind`, { onRequest: write }, async request => ({ data: await service.subscriptions.bindCandidate(request.params.id, request.params.subscriptionId) }));
   app.get<{ Querystring: { search?: string } }>(base, { preHandler: read,
     schema: { querystring: { type: 'object', properties: { search: { type: 'string', maxLength: 200 } } } },
   }, async request => ({ data: await service.list(request.query.search) }));
@@ -159,11 +171,11 @@ export async function oceanTrackingRoutes(app: FastifyInstance, options: { servi
   }, 15_000);
   initialTimer?.unref();
   app.addHook('onClose', async () => {
+    if (carrierTimer) clearInterval(carrierTimer);
+    await refreshing;
     if (timer) clearInterval(timer);
     if (initialTimer) clearInterval(initialTimer);
     await initialDetails;
     await db?.$disconnect();
   });
 }
-
-

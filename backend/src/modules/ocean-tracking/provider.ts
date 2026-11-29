@@ -1,6 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { CarrierDirectory } from './carrier-directory';
+import { CarrierDirectory, parseCarriers } from './carrier-directory';
+import type { LocalCarriers } from './local-carriers';
 import type { OceanCarrier } from './carrier-directory';
 
 export type { OceanCarrier } from './carrier-directory';
@@ -86,7 +87,16 @@ export class OceanTrackingProvider {
   private cached?: { readonly token: string; readonly expiresAt: number };
   private pendingToken?: Promise<string>;
 
-  constructor(private readonly config: Config) {}
+  constructor(private readonly config: Config, private readonly local?: LocalCarriers) {}
+
+  async refreshCarrierDirectory() {
+    await this.local?.refreshIfDue(async () => {
+      const reply = await this.read('/api/baseCarrier/getYDBaseCarrier', { type: '1' });
+      const rows = reply.code === 200 ? parseCarriers(reply.result) : null;
+      if (!rows?.length) throw new OceanProviderError('unavailable');
+      return rows;
+    });
+  }
 
   private async request(path: string, query: Record<string, string>, body?: unknown) {
     const url = new URL(path, this.config.baseUrl ?? 'https://api.trackingeyes.com');
@@ -128,8 +138,8 @@ export class OceanTrackingProvider {
   }
 
   async listCarriers(): Promise<readonly OceanCarrier[]> {
-    const carriers = await this.carriers.list();
-    if (!carriers) throw new OceanProviderError('unavailable');
+    const carriers = this.local ? await this.local.list() : await this.carriers.list();
+    if (!carriers || (this.local && !carriers.length)) throw new OceanProviderError('unavailable');
     return carriers;
   }
 

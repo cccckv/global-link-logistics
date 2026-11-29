@@ -10,7 +10,7 @@ type DirectorySnapshot = { readonly fetchedAt: number; readonly carriers: readon
 const freshForMs = 15 * 60_000;
 const fallbackForMs = 24 * 60 * 60_000;
 
-function parseCarriers(result: unknown): readonly OceanCarrier[] | null {
+export function parseCarriers(result: unknown): readonly OceanCarrier[] | null {
   if (!Array.isArray(result)) return null;
   const entries: readonly unknown[] = result;
   const carriers = new Map<string, OceanCarrier>();

@@ -877,3 +877,10 @@ model OriginWarehouse {
 
   @@index([isActive])
 }
+model OceanCarrierEntry {
+  code     String @id
+  name     String
+  nameEn   String?
+  active   Boolean @default(true)
+  syncedAt DateTime
+}

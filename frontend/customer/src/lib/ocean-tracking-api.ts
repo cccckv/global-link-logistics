@@ -378,6 +378,13 @@ export const oceanTrackingApi = {
     const { data } = await v2Api.post<unknown>(subscriptions, input, { signal });
     return trackingRecord(object(data).data);
   },
+  async billCandidates(id: string, signal: AbortSignal) {
+    const { data } = await v2Api.get<{data: { id: string; number: string; carrier: string; bound: boolean }[]}>(`/ocean-tracking/containers/${encodeURIComponent(id)}/bill-candidates`, { signal });
+    return data.data;
+  },
+  async bindCandidate(id: string, subscriptionId: string) {
+    await v2Api.post(`/ocean-tracking/containers/${encodeURIComponent(id)}/bill-candidates/${encodeURIComponent(subscriptionId)}/bind`);
+  },
   async detail(id: string, signal: AbortSignal): Promise<OceanTrackingRecord> {
     const { data } = await v2Api.get<unknown>(`${subscriptions}/${encodeURIComponent(id)}`, { signal });
     return trackingRecord(object(data).data);

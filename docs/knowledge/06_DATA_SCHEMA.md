@@ -452,8 +452,9 @@ model OriginWarehouse {
 海运跟踪采用“官方接口 -> 本地快照 -> 页面读取”的模式，页面不直接依赖第三方实时响应。
 
 - `OceanTrackingSubscription.detail`：官方详情接口返回的完整 JSON 快照，作为事件、船期、柜型及官方日期的原始留档；不应把前端展示字段反向当成新的事实来源。
-- `OceanTrackingSubscription.sourceUpdated`：第三方数据更新时间。同步写入前比较该值，旧快照不能覆盖新快照。
+- `OceanTrackingSubscription.sourceUpdated`：最近一次成功详情响应携带的第三方更新时间，用于说明快照来源时间；不能用它拒绝保存成功取得的原始响应。
 - `OceanTrackingSubscription.position` / `positionTime`：位置接口缓存字段；当前产品地图是本地真实底图、已核实港点和起讫航线示意，不把这些字段解释为实时 AIS 航迹。
+- `OceanPort.latitude` / `longitude` / `coordinateSource`：可空港口坐标及来源。经纬度须成对、范围合法且来源非空；没有核实坐标时均留空。坐标用途和代码解析规则见[海运订阅与航线规范](./14_OCEAN_TRACKING_AND_ROUTE.md) §3。
 - `OceanTrackingNotice.payload` / `appliedAt`：保存完整通知原文及处理时间。通知只触发后台重新拉取官方详情，不直接信任通知中的业务字段。
 - `ContainerTransportVersion`：保存柜号、船司代码、提单号组成的运输身份版本，运单和订阅必须绑定到正确版本，避免换单或换航次串轨迹。
 - `ContainerMaster.sailingDate` / `eta` / `actualArrivalDate`：由官方详情同步回填 ETD、未到港 ETA 和已到港 ATA，不保留业务员手工覆盖值。ATA 来源固定为官方详情顶层 `ata`；官方未返回 ATA 时不清空已有值，不得把 `clearanceDate` 冒充 ATA。`clearanceDate` 仍表示本地清关/提柜送达时间。

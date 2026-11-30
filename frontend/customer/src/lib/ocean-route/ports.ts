@@ -8,6 +8,7 @@ export type VerifiedPort = {
   readonly area: string;
   readonly coordinates: GeoPoint;
   readonly aliases: readonly string[];
+  readonly officialCodes: readonly string[];
   readonly source: { readonly url: string; readonly reference: string; readonly accessedOn: string };
 };
 
@@ -26,7 +27,7 @@ export const VERIFIED_PORTS: readonly VerifiedPort[] = [
   {
     id: 'cn-nansha', name: '广州南沙港', country: 'CN', area: 'Nansha Gangqu alongside reference point',
     coordinates: { latitude: 22 + 38.366 / 60, longitude: 113 + 40.998 / 60 },
-    aliases: ['南沙港', '南沙', 'Nansha', 'Nansha Port'],
+    aliases: ['南沙港', '南沙', 'Nansha', 'Nansha Port'], officialCodes: ['CNNSA'],
     source: {
       url: 'https://msi.admiralty.co.uk/NoticesToMariners/DownloadFile?batchId=5b46baf6-1e43-4611-a143-9fa846fe5954&fileName=23snii25.pdf&frequency=Weekly&mimeType=application%2Fpdf',
       reference: 'UK Hydrographic Office Notice 2408(P)/25, section 2, first alongside point', accessedOn: ACCESSED_ON,
@@ -34,20 +35,20 @@ export const VERIFIED_PORTS: readonly VerifiedPort[] = [
   },
   {
     id: 'cn-xiamen', name: '厦门港', country: 'CN', area: 'XIAMEN',
-    coordinates: { latitude: 24.45, longitude: 118.066667 }, aliases: ['厦门', 'Xiamen'], source: wpi(57870, 'XIAMEN'),
+    coordinates: { latitude: 24.45, longitude: 118.066667 }, aliases: ['厦门', 'Xiamen'], officialCodes: ['CNXMN'], source: wpi(57870, 'XIAMEN'),
   },
   {
     id: 'cn-shekou', name: '深圳蛇口港', country: 'CN', area: 'SHEKOU',
-    coordinates: { latitude: 22.466667, longitude: 113.866667 }, aliases: ['蛇口港', '蛇口', 'Shekou'], source: wpi(57777, 'SHEKOU'),
+    coordinates: { latitude: 22.466667, longitude: 113.866667 }, aliases: ['蛇口港', '蛇口', 'Shekou'], officialCodes: ['CNSHK'], source: wpi(57777, 'SHEKOU'),
   },
   {
     id: 'cn-yantian', name: '深圳盐田港', country: 'CN', area: 'YANTIAN',
-    coordinates: { latitude: 22.583333, longitude: 114.266667 }, aliases: ['盐田港', '盐田', 'Yantian'], source: wpi(57857, 'YANTIAN'),
+    coordinates: { latitude: 22.583333, longitude: 114.266667 }, aliases: ['盐田港', '盐田', 'Yantian'], officialCodes: ['CNYTN'], source: wpi(57857, 'YANTIAN'),
   },
   {
     id: 'cn-ningbo', name: '宁波港', country: 'CN', area: 'Ningbo-Zhoushan Port, Beilun second container terminal waterfront',
     coordinates: { latitude: 29 + 56 / 60 + 58.1 / 3600, longitude: 121 + 49 / 60 + 54 / 3600 },
-    aliases: ['宁波舟山港', 'Ningbo', 'Ningbo-Zhoushan Port'],
+    aliases: ['宁波舟山港', 'Ningbo', 'Ningbo-Zhoushan Port'], officialCodes: ['CNNGB'],
     source: {
       url: 'https://www.zj.msa.gov.cn/ZJ/wszw/bmcx/hsskcx/hxtg/202609/t20260902_20902.html',
       reference: 'Zhejiang Maritime Safety Administration, 浙航通〔2026〕1000号, point ① (CGCS2000)', accessedOn: ACCESSED_ON,
@@ -55,19 +56,19 @@ export const VERIFIED_PORTS: readonly VerifiedPort[] = [
   },
   {
     id: 'cn-tianjin', name: '天津港', country: 'CN', area: 'TIANJIN XIN GANG',
-    coordinates: { latitude: 38.966667, longitude: 117.833333 }, aliases: ['天津新港', 'Tianjin', 'Tianjin Xin Gang'], source: wpi(60190, 'TIANJIN XIN GANG'),
+    coordinates: { latitude: 38.966667, longitude: 117.833333 }, aliases: ['天津新港', 'Tianjin', 'Tianjin Xin Gang'], officialCodes: ['CNTXG'], source: wpi(60190, 'TIANJIN XIN GANG'),
   },
   {
     id: 'cn-shanghai', name: '上海港', country: 'CN', area: 'SHANGHAI',
-    coordinates: { latitude: 31.216667, longitude: 121.5 }, aliases: ['上海', 'Shanghai'], source: wpi(59970, 'SHANGHAI'),
+    coordinates: { latitude: 31.216667, longitude: 121.5 }, aliases: ['上海', 'Shanghai'], officialCodes: ['CNSHA'], source: wpi(59970, 'SHANGHAI'),
   },
   {
     id: 'cn-qingdao', name: '青岛港', country: 'CN', area: 'QINGDAO GANG',
-    coordinates: { latitude: 36.033333, longitude: 120.266667 }, aliases: ['青岛', 'Qingdao'], source: wpi(60140, 'QINGDAO GANG'),
+    coordinates: { latitude: 36.033333, longitude: 120.266667 }, aliases: ['青岛', 'Qingdao'], officialCodes: ['CNTAO'], source: wpi(60140, 'QINGDAO GANG'),
   },
   {
     id: 'ph-manila-south', name: '马尼拉南港', country: 'PH', area: 'MANILA, S. HARBOR (PSMSL 145 / GLOSS 73)',
-    coordinates: { latitude: 14.583333, longitude: 120.966667 }, aliases: ['Manila South Harbor', 'Manila South Harbour'],
+    coordinates: { latitude: 14.583333, longitude: 120.966667 }, aliases: ['Manila South Harbor', 'Manila South Harbour'], officialCodes: ['PHMNS'],
     source: {
       url: 'https://www.psmsl.org/data/obtaining/stations/145.php',
       reference: 'PSMSL station 145 “MANILA, S. HARBOR”; IOC GLOSS 73 catalog cross-check', accessedOn: ACCESSED_ON,
@@ -76,7 +77,7 @@ export const VERIFIED_PORTS: readonly VerifiedPort[] = [
   {
     id: 'ph-manila-north', name: '马尼拉北港', country: 'PH', area: 'Manila North Harbor entrance beacon',
     coordinates: { latitude: 14 + 37 / 60 + 4 / 3600, longitude: 120 + 56 / 60 + 38 / 3600 },
-    aliases: ['Manila North Harbor', 'Manila North Harbour'],
+    aliases: ['Manila North Harbor', 'Manila North Harbour'], officialCodes: ['PHMNN'],
     source: {
       url: 'https://namria.gov.ph/jdownloads/Notice%20to%20Mariners/11_NM_November_2020.pdf',
       reference: 'NAMRIA Notice to Mariners, Nov 2020, light 0059 F2670.8, Manila North Harbor Entrance (WGS84)', accessedOn: ACCESSED_ON,
@@ -89,7 +90,7 @@ function portKey(text: string): string {
 }
 
 const aliasIndex = new Map(VERIFIED_PORTS.flatMap((port) =>
-  [port.name, ...port.aliases].map((alias) => [portKey(alias), port] as const),
+  [port.name, ...port.aliases, ...port.officialCodes].map((alias) => [portKey(alias), port] as const),
 ));
 const ambiguousNames = ['马尼拉', '马尼拉港', 'Manila', 'Port of Manila', '巴生港', 'Port Klang', 'Klang', '深圳港', 'Shenzhen'];
 const ambiguousKeys = new Set(ambiguousNames.map(portKey));

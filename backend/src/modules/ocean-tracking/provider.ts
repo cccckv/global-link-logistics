@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import type { Prisma } from '@prisma/client';
 import { CarrierDirectory, parseCarriers } from './carrier-directory';
 import type { LocalCarriers } from './local-carriers';
 import type { OceanCarrier } from './carrier-directory';
@@ -245,7 +246,12 @@ export class OceanTrackingProvider {
     const data = await this.lookup('/api/oceanbill/oceanBill', billId);
     if (data.id !== billId) throw new OceanProviderError('unavailable');
     return {
+      // Keep the complete authenticated upstream snapshot. The normalized fields
+      // below are for application use, but must not be the only copy we retain.
+      upstream: data as Prisma.InputJsonValue,
       billId, updated: validTime(data.dataUpdateTime), vessel: text(data.vesselName), voyage: text(data.voyage),
+      originPort: text(data.pol), ...(text(data.polCd) ? { originPortCode: text(data.polCd) } : {}),
+      destinationPort: text(data.pod), ...(text(data.podCd) ? { destinationPortCode: text(data.podCd) } : {}),
       eta: validTime(data.eta), ata: validTime(data.ata),
       containers: rows(data.ctnrInfos).flatMap((raw) => {
         const container = record(raw);
@@ -277,6 +283,8 @@ export class OceanTrackingProvider {
         typeof lng !== 'number' || !Number.isFinite(lng) || Math.abs(lng) > 180) continue;
       if (!latest || time > latest.time) latest = { vessel, lat, lng, time };
     }
-    return latest;
+    return latest
+      ? { ...latest, upstream: data as Prisma.InputJsonValue }
+      : { vessel, upstream: data as Prisma.InputJsonValue };
   }
 }

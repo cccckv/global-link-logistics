@@ -67,6 +67,7 @@ erDiagram
 - 👥 [11_USER_ROLES_AND_MARKS.md](./11_USER_ROLES_AND_MARKS.md) — **用户管理体系与多唛头关联业务规范**（四类角色定位、普通用户多唛头数组数据隔离、极简用户字段标准）
 - 🛡️ [12_CUSTOMER_PORTAL_AND_DATA_ISOLATION.md](./12_CUSTOMER_PORTAL_AND_DATA_ISOLATION.md) — **客户门户权限与内部数据隔离规范**（极简菜单矩阵、内部同行成本脱敏、全流程零写安全防护）
 - 🚛 [13_EMPTY_CONTAINER_RETURN.md](./13_EMPTY_CONTAINER_RETURN.md) — **空箱还柜与异常费用规范**（独立还柜状态机、完成前置条件、异常费用成本穿透）
+- 🌊 [14_OCEAN_TRACKING_AND_ROUTE.md](./14_OCEAN_TRACKING_AND_ROUTE.md) — **海运订阅、详情快照与航线示意**（官方港口代码、坐标来源、地图边界与数据同步）
 
 ## 🔒 5. 当前已落地的关键业务边界
 

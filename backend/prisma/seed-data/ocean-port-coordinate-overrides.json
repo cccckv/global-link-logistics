@@ -1,0 +1,15 @@
+[
+  {"portCode":"CNNSA","latitude":22.639433333333333,"longitude":113.6833,"coordinateSource":"UKHO Notice 2408(P)/25, section 2, first alongside point"},
+  {"portCode":"CNXMN","latitude":24.45,"longitude":118.066667,"coordinateSource":"NGA World Port Index, 57870 XIAMEN"},
+  {"portCode":"CNSHK","latitude":22.466667,"longitude":113.866667,"coordinateSource":"NGA World Port Index, 57777 SHEKOU"},
+  {"portCode":"CNYTN","latitude":22.583333,"longitude":114.266667,"coordinateSource":"NGA World Port Index, 57857 YANTIAN"},
+  {"portCode":"CNNGB","latitude":29.949472222222222,"longitude":121.83166666666666,"coordinateSource":"Zhejiang MSA 浙航通〔2026〕1000号, point 1 (CGCS2000)"},
+  {"portCode":"CNTXG","latitude":38.966667,"longitude":117.833333,"coordinateSource":"NGA World Port Index, 60190 TIANJIN XIN GANG"},
+  {"portCode":"CNSHA","latitude":31.216667,"longitude":121.5,"coordinateSource":"NGA World Port Index, 59970 SHANGHAI"},
+  {"portCode":"CNTAO","latitude":36.033333,"longitude":120.266667,"coordinateSource":"NGA World Port Index, 60140 QINGDAO GANG"},
+  {"portCode":"PHMNS","latitude":14.583333,"longitude":120.966667,"coordinateSource":"PSMSL station 145 MANILA S HARBOR / IOC GLOSS 73"},
+  {"portCode":"PHMNN","latitude":14.617777777777778,"longitude":120.94388888888889,"coordinateSource":"NAMRIA Notice to Mariners, November 2020, light 0059 F2670.8 (WGS84)"},
+  {"portCode":"PHMNL","latitude":14.583333,"longitude":120.966667,"coordinateSource":"NGA World Port Index, 58370 MANILA (port reference point)"},
+  {"portCode":"KHKOS","latitude":10.633333,"longitude":103.5,"coordinateSource":"NGA World Port Index, 57485 KAMPONG SAOM; Sihanoukville Autonomous Port https://www.pas.gov.kh/en/page/overview"},
+  {"portCode":"SGSIN","latitude":1.283333,"longitude":103.85,"coordinateSource":"UNECE UN/LOCODE SG SIN, 0117N 10351E https://service.unece.org/trade/locode/sg.htm"}
+]

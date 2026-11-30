@@ -8,6 +8,7 @@
     "build": "tsc",
     "start": "node dist/app.js",
     "prisma:generate": "prisma generate",
+    "prisma:import-ocean-ports": "node prisma/import-ocean-ports.mjs",
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio"
   },

@@ -11,6 +11,7 @@ export class OceanTrackingError extends Error {
 }
 
 export type OceanClient = Pick<OceanTrackingProvider, 'subscribe' | 'subscribeBatch' | 'listCarriers' | 'detail' | 'position'>;
+export type ConfirmedSubscriptionHandler = (id: string) => Promise<void>;
 
 type Fields = Omit<SubscriptionInput, 'localKey'>;
 type ImportRow = { readonly rowNumber: number } & ({ readonly fields: Fields } | { readonly message: string });
@@ -223,9 +224,46 @@ class SubscriptionQueue {
 
 const queue = new SubscriptionQueue();
 const transactionOptions = { isolationLevel: 'ReadCommitted' } as const;
+const batchDetailConcurrency = 4;
 
 export class OceanSubscriptionWriter {
-  constructor(private readonly db: PrismaClient, private readonly provider: OceanClient) {}
+  private readonly pendingBatchDetails = new Set<OceanTrackingSubscription>();
+  private batchDetailWork?: Promise<void>;
+
+  constructor(private readonly db: PrismaClient, private readonly provider: OceanClient,
+    private readonly onConfirmed?: ConfirmedSubscriptionHandler) {}
+
+  private async syncConfirmed(row: OceanTrackingSubscription) {
+    if (row.state !== 'ACTIVE' || !row.billId || !this.onConfirmed) return;
+    try {
+      await this.onConfirmed(row.id);
+    } catch {
+      // A detail-read failure must not turn a confirmed subscription into a failed creation.
+    }
+  }
+
+  private enqueueBatchDetails(rows: readonly OceanTrackingSubscription[]) {
+    for (const row of rows) this.pendingBatchDetails.add(row);
+    if (!this.pendingBatchDetails.size || this.batchDetailWork) return;
+    const consume = async () => {
+      while (this.pendingBatchDetails.size) {
+        const row = this.pendingBatchDetails.values().next().value;
+        if (!row) return;
+        this.pendingBatchDetails.delete(row);
+        await this.syncConfirmed(row);
+      }
+    };
+    this.batchDetailWork = Promise.resolve().then(async () => {
+      while (this.pendingBatchDetails.size) {
+        await Promise.all(Array.from({ length: batchDetailConcurrency }, consume));
+      }
+      this.batchDetailWork = undefined;
+    });
+  }
+
+  async waitForBatchDetails() {
+    while (this.batchDetailWork) await this.batchDetailWork;
+  }
 
   async billCandidates(containerId: string) {
     const container = await this.db.containerMaster.findUnique({ where: { id: containerId } });
@@ -306,7 +344,9 @@ export class OceanSubscriptionWriter {
         if (!(error instanceof OceanProviderError)) throw error;
         return failed;
       }
-      return this.resolveSingle(await this.finish(row.id, result));
+      const finished = await this.finish(row.id, result);
+      await this.syncConfirmed(finished);
+      return this.resolveSingle(finished);
     }, async () => {
       const exact = await replay(this.db);
       if (exact) return this.resolveSingle(exact);
@@ -373,11 +413,14 @@ export class OceanSubscriptionWriter {
         return resultRows(rows, matchBatch(await findIdentities(this.db, identities)), rejected, blocked);
       }
       const byKey = new Map(results.map(result => [result.localKey, result]));
+      const confirmed: OceanTrackingSubscription[] = [];
       for (const [key, { localKey }] of claimed) {
         const row = await this.finish(localKey, byKey.get(localKey) ?? { localKey, kind: 'unknown' });
+        if (row.state === 'ACTIVE' && row.billId) confirmed.push(row);
         matches.attempts.set(row.shipmentKey, row);
         if (row.state !== 'REJECTED') matches.reusableByIdentity.set(key, row);
       }
+      this.enqueueBatchDetails(confirmed);
       return resultRows(rows, matches, rejected, blocked);
     }, () => this.results(rows));
   }

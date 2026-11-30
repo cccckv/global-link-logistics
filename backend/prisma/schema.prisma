@@ -648,6 +648,17 @@ model OceanTrackingNotice {
   @@index([billId])
 }
 
+model OceanPort {
+  portCode   String   @id
+  portNameEn String
+  portName   String?
+  countryCd  String?
+  latitude   Float?
+  longitude  Float?
+  coordinateSource String?
+  updatedAt  DateTime @updatedAt
+}
+
 model ContainerMaster {
   id                 String          @id @default(uuid())
   containerNo        String          @unique // 集装箱柜号 (如 MILU6019768 / 广62柜)

@@ -1,4 +1,5 @@
 import { isAxiosError } from 'axios';
+import type { DictionaryRoutePort, DictionaryRoutePorts } from './ocean-route/model';
 import { v2Api } from './v2-api';
 
 const subscriptions = '/ocean-tracking/subscriptions';
@@ -118,6 +119,12 @@ type OceanTrackingContainer = {
 };
 
 type OceanTrackingDetail = {
+  readonly originPort: string | null;
+  readonly originPortCode: string | null;
+  readonly originPortFallback: string | null;
+  readonly destinationPort: string | null;
+  readonly destinationPortCode: string | null;
+  readonly destinationPortFallback: string | null;
   readonly vessel: string | null;
   readonly voyage: string | null;
   readonly containers: readonly OceanTrackingContainer[];
@@ -133,6 +140,7 @@ export type OceanTrackingRecord = {
   readonly state: 'PENDING' | 'ACTIVE' | 'REJECTED' | 'UNKNOWN';
   readonly confirmed: boolean;
   readonly detail: OceanTrackingDetail | null;
+  readonly routePorts?: DictionaryRoutePorts;
   readonly sourceUpdated: string | null;
   readonly createdAt: string | null;
   readonly specified: string | null;
@@ -258,6 +266,10 @@ function trackingDetail(value: unknown): OceanTrackingDetail | null {
   if (value === null) return null;
   const detail = object(value);
   return {
+    originPort: text(detail.originPort), originPortCode: text(detail.originPortCode),
+    originPortFallback: text(detail.originPortFallback),
+    destinationPort: text(detail.destinationPort), destinationPortCode: text(detail.destinationPortCode),
+    destinationPortFallback: text(detail.destinationPortFallback),
     vessel: text(detail.vessel), voyage: text(detail.voyage),
     containers: array(detail.containers).map(value => {
       const container = object(value);
@@ -266,9 +278,22 @@ function trackingDetail(value: unknown): OceanTrackingDetail | null {
   };
 }
 
+function routePort(value: unknown): DictionaryRoutePort | null {
+  if (value === null || value === undefined) return null;
+  const entry = object(value);
+  const code = requiredText(entry.code);
+  const name = requiredText(entry.name);
+  const { latitude, longitude } = entry.coordinates == null ? {} : object(entry.coordinates);
+  const coordinates = typeof latitude === 'number' && Number.isFinite(latitude) && Math.abs(latitude) <= 90 &&
+    typeof longitude === 'number' && Number.isFinite(longitude) && Math.abs(longitude) <= 180
+    ? { latitude, longitude } : null;
+  return { code, name, coordinates };
+}
+
 function trackingRecord(value: unknown): OceanTrackingRecord {
   const record = object(value);
   const { type, state } = record;
+  const routePorts = record.routePorts == null ? undefined : object(record.routePorts);
   if (!isOceanTrackingType(type)) throw new OceanTrackingResponseError();
   if (state !== 'PENDING' && state !== 'ACTIVE' && state !== 'REJECTED' && state !== 'UNKNOWN') {
     throw new OceanTrackingResponseError();
@@ -278,6 +303,7 @@ function trackingRecord(value: unknown): OceanTrackingRecord {
     type, state, number: requiredText(record.number), carrier: requiredText(record.carrier),
     containerId: text(record.containerId), confirmed: text(record.billId) !== null,
     detail: trackingDetail(record.detail), sourceUpdated: text(record.sourceUpdated), position: shipPoint(record.position),
+    ...(routePorts ? { routePorts: { origin: routePort(routePorts.origin), destination: routePort(routePorts.destination) } } : {}),
     createdAt: text(record.createdAt), specified: text(record.specified),
   };
 }

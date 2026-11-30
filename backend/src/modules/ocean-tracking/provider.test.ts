@@ -40,7 +40,7 @@ test('official ocean protocol through HTTP: signing, string IDs, retry boundarie
     if (url.searchParams.get('billId') !== billId) return send(403);
     if (url.pathname === '/api/oceanbill/oceanBill') {
       if (auth === 1) return send(401);
-      return send(200, { id: billId, ctnrInfos: [
+      return send(200, { id: billId, polCd: 'CNXMN', pol: 'XIAMEN', podCd: 'PHMNN', pod: 'MANILA NORTH HARBOUR', ctnrInfos: [
         { ctnrNo: 'FIRST', ctnrStatus: [{ statusCd: 'DLPT', eventTime: '2026-01-01 10:11:12', isEstimate: false }] },
         { ctnrNo: 'SECOND', ctnrStatus: [{ statusCd: 'DSCH', eventTime: '2026-01-04 04:05:06', isEstimate: true }] },
       ] });
@@ -71,10 +71,30 @@ test('official ocean protocol through HTTP: signing, string IDs, retry boundarie
     await assert.rejects(provider.subscribe({ ...input, number: 'TIMEOUT' }), (error) => error instanceof OceanProviderError && error.kind === 'unknown');
     assert.equal(timedOutPosts, 1);
     const detail = await provider.detail(billId);
+    assert.deepEqual(detail.upstream, {
+      id: billId, polCd: 'CNXMN', pol: 'XIAMEN', podCd: 'PHMNN', pod: 'MANILA NORTH HARBOUR', ctnrInfos: [
+        { ctnrNo: 'FIRST', ctnrStatus: [{ statusCd: 'DLPT', eventTime: '2026-01-01 10:11:12', isEstimate: false }] },
+        { ctnrNo: 'SECOND', ctnrStatus: [{ statusCd: 'DSCH', eventTime: '2026-01-04 04:05:06', isEstimate: true }] },
+      ],
+    });
+    assert.equal(detail.originPort, 'XIAMEN');
+    assert.equal(detail.originPortCode, 'CNXMN');
+    assert.equal(detail.destinationPort, 'MANILA NORTH HARBOUR');
+    assert.equal(detail.destinationPortCode, 'PHMNN');
     assert.deepEqual(detail.containers.map(({ number, events }) => [number, events.map(({ code, timeKind }) => [code, timeKind])]),
       [['FIRST', [['DLPT', 'actual']]], ['SECOND', [['DSCH', 'estimated']]]]);
     assert.equal(auth, 2);
-    assert.deepEqual(await provider.position(billId), { vessel: 'DEMO', lat: 12, lng: 14, time: '2026-01-02 15:00:00' });
+    assert.deepEqual(await provider.position(billId), {
+      vessel: 'DEMO', lat: 12, lng: 14, time: '2026-01-02 15:00:00',
+      upstream: {
+        vslName: 'DEMO', trajectoryList: [
+          { latitude: 91, longitude: 16, statusTime: '2026-01-04 15:00:00' },
+          { latitude: 12, longitude: 14, statusTime: '2026-01-02 15:00:00' },
+          { latitude: 11, longitude: 13, statusTime: '2026-01-01 15:00:00' },
+          { latitude: 10, longitude: 12, statusTime: '' },
+        ],
+      },
+    });
   } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }

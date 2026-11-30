@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import type { PrismaClient } from '@prisma/client';
+import type { OceanTrackingSubscription, PrismaClient } from '@prisma/client';
 import { OceanProviderError } from './provider';
 import { OceanSubscriptionWriter, OceanTrackingError, upstreamDuplicate } from './import-service';
 import type { OceanClient } from './import-service';
@@ -19,7 +19,6 @@ const missingDetail: Prisma.OceanTrackingSubscriptionWhereInput = { OR: [
 const activeUpstream: Prisma.OceanTrackingSubscriptionWhereInput = { state: 'ACTIVE', billId: { not: null, notIn: [''] } };
 const reconcileCooldownMs = 60_000;
 const initialDetailRetryMs = 5 * 60_000;
-const initialDetailBatchSize = 5;
 
 type OceanTrackingNoticeInput = {
   readonly id: string;
@@ -29,6 +28,90 @@ type OceanTrackingNoticeInput = {
 function jsonInput(value: unknown): Prisma.InputJsonValue {
   const serialized = JSON.stringify(value);
   return JSON.parse(serialized === undefined ? '{}' : serialized) as Prisma.InputJsonValue;
+}
+
+function jsonRecord(value: Prisma.JsonValue | null): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : {};
+}
+
+function normalized(value: unknown): string {
+  return typeof value === 'string' ? normalizeOceanIdentifier(value) : '';
+}
+
+type LocalRoutePorts = {
+  readonly originPort: string | null;
+  readonly destinationPort: string | null;
+};
+
+function consistentPort(values: readonly (string | null | undefined)[]): string | null {
+  const ports = [...new Set(values.map(value => value?.trim()).filter((value): value is string => !!value))];
+  return ports.length === 1 ? ports[0] : null;
+}
+
+async function localRoutePorts(db: PrismaClient, row: OceanTrackingSubscription): Promise<LocalRoutePorts> {
+  const bill = normalizeOceanIdentifier(row.number);
+  if (normalizeOceanIdentifier(row.type) !== 'BL' || !bill) return { originPort: null, destinationPort: null };
+  const detail = jsonRecord(row.detail);
+  const detailContainers = Array.isArray(detail.containers) ? detail.containers
+    .map(value => jsonRecord(value).number)
+    .map(value => normalized(value))
+    .filter(Boolean) : [];
+  const requested = new Set([normalized(row.specified), ...detailContainers].filter(Boolean));
+  const matched = await db.$queryRaw<{ id: string; containerNo: string; originPort: string | null; destinationPort: string | null }[]>`
+    SELECT "id", "containerNo", "originPort", "destinationPort" FROM "ContainerMaster"
+    WHERE ${foldOceanIdentifier(Prisma.sql`"blNumber"`)} = ${bill}`;
+  const preferred = row.containerId
+    ? matched.filter(container => container.id === row.containerId)
+    : matched.filter(container => requested.has(normalized(container.containerNo)));
+  const candidates = preferred.length ? preferred : matched;
+  return {
+    originPort: consistentPort(candidates.map(container => container.originPort)),
+    destinationPort: consistentPort(candidates.map(container => container.destinationPort)),
+  };
+}
+
+async function withLocalRoutePorts(db: PrismaClient, row: OceanTrackingSubscription): Promise<OceanTrackingSubscription> {
+  const detail = jsonRecord(row.detail);
+  const needsOrigin = !normalized(detail.originPortCode);
+  const needsDestination = !normalized(detail.destinationPortCode);
+  if (!needsOrigin && !needsDestination) return row;
+  const local = await localRoutePorts(db, row);
+  const originPortFallback = needsOrigin ? local.originPort : null;
+  const destinationPortFallback = needsDestination ? local.destinationPort : null;
+  if (!originPortFallback && !destinationPortFallback) return row;
+  return {
+    ...row,
+    detail: jsonInput({
+      ...detail,
+      containers: Array.isArray(detail.containers) ? detail.containers : [],
+      ...(originPortFallback ? { originPortFallback } : {}),
+      ...(destinationPortFallback ? { destinationPortFallback } : {}),
+    }) as Prisma.JsonValue,
+  };
+}
+
+async function dictionaryRoutePorts(db: PrismaClient, detail: Prisma.JsonValue | null) {
+  const fields = jsonRecord(detail);
+  const originCode = normalized(fields.originPortCode);
+  const destinationCode = normalized(fields.destinationPortCode);
+  const codes = [...new Set([originCode, destinationCode].filter(Boolean))];
+  const ports = codes.length ? await db.oceanPort.findMany({
+    where: { portCode: { in: codes } },
+    select: { portCode: true, portName: true, portNameEn: true, latitude: true, longitude: true },
+  }) : [];
+  const resolve = (code: string) => {
+    const port = ports.find(item => item.portCode === code);
+    if (!port) return null;
+    const name = port.portName || port.portNameEn;
+    return {
+      code,
+      name: name.split(/[,，]/, 1)[0]?.trim() || name,
+      coordinates: port.latitude === null || port.longitude === null ? null : {
+        latitude: port.latitude, longitude: port.longitude,
+      },
+    };
+  };
+  return { origin: resolve(originCode), destination: resolve(destinationCode) };
 }
 
 function reconcileDue(now: Date, initialOnly: boolean): Prisma.OceanTrackingSubscriptionWhereInput {
@@ -56,11 +139,41 @@ async function syncOfficialArrivalDates(db: PrismaClient, subscription: { type: 
   }
 }
 
+async function syncOfficialPorts(db: PrismaClient, subscription: { type: string; number: string }, detail: Awaited<ReturnType<OceanClient['detail']>>) {
+  const bill = normalizeOceanIdentifier(subscription.number);
+  if (normalizeOceanIdentifier(subscription.type) !== 'BL' || !bill ||
+      (!detail.originPort && !detail.destinationPort && !detail.originPortCode && !detail.destinationPortCode)) return;
+  const officialNumbers = new Set(detail.containers.map(({ number }) => normalizeOceanIdentifier(number)));
+  if (!officialNumbers.size) return;
+  const portCodes = [detail.originPortCode, detail.destinationPortCode].filter((code): code is string => !!code);
+  const officialPorts = portCodes.length
+    ? await db.oceanPort.findMany({ where: { portCode: { in: portCodes } } })
+    : [];
+  const portName = (code: string | null | undefined, fallback: string | null | undefined) => {
+    const port = code ? officialPorts.find(item => item.portCode === code) : undefined;
+    return port ? port.portName ?? port.portNameEn : fallback;
+  };
+  const matched = await db.$queryRaw<{ id: string; containerNo: string; blNumber: string }[]>`
+    SELECT "id", "containerNo", "blNumber" FROM "ContainerMaster"
+    WHERE ${foldOceanIdentifier(Prisma.sql`"blNumber"`)} = ${bill}
+      AND ${foldOceanIdentifier(Prisma.sql`"containerNo"`)} IN (${Prisma.join([...officialNumbers])})`;
+  for (const container of matched) {
+    if (!officialNumbers.has(normalizeOceanIdentifier(container.containerNo))) continue;
+    await db.containerMaster.updateMany({
+      where: { id: container.id, containerNo: container.containerNo, blNumber: container.blNumber },
+      data: {
+        ...(detail.originPort || detail.originPortCode ? { originPort: portName(detail.originPortCode, detail.originPort) } : {}),
+        ...(detail.destinationPort || detail.destinationPortCode ? { destinationPort: portName(detail.destinationPortCode, detail.destinationPort) } : {}),
+      },
+    });
+  }
+}
+
 export class OceanTrackingService {
   readonly subscriptions: OceanSubscriptionWriter;
 
   constructor(readonly db: PrismaClient, private readonly provider: OceanClient) {
-    this.subscriptions = new OceanSubscriptionWriter(db, provider);
+    this.subscriptions = new OceanSubscriptionWriter(db, provider, id => this.reconcile(id, true).then(() => undefined));
   }
 
   listCarriers() { return this.provider.listCarriers(); }
@@ -70,7 +183,11 @@ export class OceanTrackingService {
   async get(id: string) {
     const row = await this.db.oceanTrackingSubscription.findUnique({ where: { id } });
     if (!row) throw new OceanTrackingError(404, '订阅不存在');
-    return this.subscriptions.resolveSingle(row);
+    const resolved = await this.subscriptions.resolveSingle(row);
+    const [record, routePorts] = await Promise.all([
+      withLocalRoutePorts(this.db, resolved), dictionaryRoutePorts(this.db, resolved.detail),
+    ]);
+    return { ...record, routePorts };
   }
 
   async list(search = '') {
@@ -110,43 +227,22 @@ export class OceanTrackingService {
     if (!claim.count) return row;
     const detail = await this.provider.detail(row.billId);
     const snapshot = upstreamDuplicate(row) ? { ...detail, importDuplicate: true } : detail;
-    // Only authenticated upstream reads can update the snapshot; source ordering prevents regression.
-    let snapshotAccepted = false;
-    if (detail.containers.length && detail.updated) {
-      const saved = await this.db.oceanTrackingSubscription.updateMany({
-        where: { id: canonicalId, billId: row.billId, OR: [
-          { sourceUpdated: null }, { sourceUpdated: { lt: detail.updated } },
-          { AND: [{ sourceUpdated: detail.updated }, missingDetail] },
-        ] },
-        data: { detail: snapshot, sourceUpdated: detail.updated, state: 'ACTIVE' },
-      });
-      snapshotAccepted = saved.count === 1;
-    } else if (detail.containers.length) {
-      const saved = await this.db.oceanTrackingSubscription.updateMany({
-        where: { id: canonicalId, billId: row.billId, sourceUpdated: null, AND: [missingDetail] },
-        data: { detail: snapshot },
-      });
-      snapshotAccepted = saved.count === 1;
-    }
-    if (snapshotAccepted) await syncOfficialArrivalDates(this.db, row, detail);
+    // A successful authenticated response is authoritative for the snapshot.
+    // Local code must not reject it because fields are empty or older.
+    await this.db.oceanTrackingSubscription.update({
+      where: { id: canonicalId },
+      data: {
+        detail: jsonInput(snapshot),
+        sourceUpdated: detail.updated,
+        state: 'ACTIVE',
+      },
+    });
+    await syncOfficialArrivalDates(this.db, row, detail);
+    await syncOfficialPorts(this.db, row, detail);
     await this.db.oceanTrackingNotice.updateMany({
       where: { billId: row.billId, receivedAt: { lte: now }, appliedAt: null }, data: { appliedAt: new Date() },
     });
     return this.get(id);
-  }
-
-  async processInitialDetails() {
-    const rows = await this.db.oceanTrackingSubscription.findMany({
-      where: { AND: [activeUpstream, missingDetail, reconcileDue(new Date(), true)] },
-      select: { id: true }, take: initialDetailBatchSize,
-      orderBy: [{ reconcileAfter: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }, { id: 'asc' }],
-    });
-    for (const row of rows) {
-      try { await this.reconcile(row.id, true); } catch (error) {
-        if (error instanceof OceanProviderError || (error instanceof OceanTrackingError && [404, 409].includes(error.statusCode))) continue;
-        throw error;
-      }
-    }
   }
 
   async position(id: string) {
@@ -155,10 +251,15 @@ export class OceanTrackingService {
     if (row.positionChecked && Date.now() - row.positionChecked.getTime() < 60_000) return { data: row.position };
     try {
       const position = await this.provider.position(row.billId);
-      if (position && (!row.positionTime || position.time >= row.positionTime)) {
+      if (position && (!('time' in position) || !position.time || !row.positionTime || position.time >= row.positionTime)) {
         await this.db.oceanTrackingSubscription.updateMany({
-          where: { id, OR: [{ positionTime: null }, { positionTime: { lte: position.time } }] },
-          data: { position, positionTime: position.time, positionChecked: new Date() },
+          where: { id, ...('time' in position && position.time ? {
+            OR: [{ positionTime: null }, { positionTime: { lte: position.time } }],
+          } : {}) },
+          data: {
+            position: jsonInput(position), positionChecked: new Date(),
+            ...('time' in position && position.time ? { positionTime: position.time } : {}),
+          },
         });
         return { data: (await this.get(id)).position };
       }
@@ -204,4 +305,3 @@ export class OceanTrackingService {
     }
   }
 }
-

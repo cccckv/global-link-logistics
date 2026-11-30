@@ -37,11 +37,11 @@ test('routes enforce roles, durable idempotency and untrusted callback isolation
       }
       return { localKey: input.localKey, kind: 'success', billId };
     },
-    async detail() { reads++; return { billId, updated, vessel: 'SHIP', voyage: 'V1', eta: null, ata: null, containers: [
+    async detail() { reads++; return { billId, updated, vessel: 'SHIP', voyage: 'V1', originPort: 'XIAMEN', originPortCode: 'CNXMN', destinationPort: 'MANILA NORTH HARBOUR', destinationPortCode: 'PHMNN', eta: null, ata: null, upstream: {}, containers: [
       { number: 'BOX-A', events: [{ id: 'e1', code: 'LOAD', time: updated, timeKind: 'actual', updated, label: 'Loaded', location: 'PORT', vessel: 'SHIP', voyage: 'V1' }] },
       { number: 'BOX-B', events: [] },
     ] }; },
-    async position() { positionReads++; return { vessel: 'SHIP', lat: 20, lng: 30, time: updated }; },
+    async position() { positionReads++; return { vessel: 'SHIP', lat: 20, lng: 30, time: updated, upstream: {} }; },
   };
   const service = new OceanTrackingService(db, provider);
   const app = Fastify();
@@ -70,6 +70,8 @@ test('routes enforce roles, durable idempotency and untrusted callback isolation
     assert.equal(reads, 1);
     const detailResponse = await app.inject({ url: `${base}/${row.id}`, headers: headers('FINANCE') });
     assert.equal(detailResponse.json().data.detail.vessel, 'SHIP');
+    assert.equal(detailResponse.json().data.detail.originPortCode, 'CNXMN');
+    assert.equal(detailResponse.json().data.detail.destinationPortCode, 'PHMNN');
     for (const search of ['ship', 'v1']) {
       const result = await app.inject({ url: `${base}?search=${search}`, headers: headers('FINANCE') });
       assert.equal(result.statusCode, 200);
@@ -93,7 +95,7 @@ test('routes enforce roles, durable idempotency and untrusted callback isolation
     updated = '2026-11-25 10:00:00';
     await db.oceanTrackingSubscription.update({ where: { id: row.id }, data: { reconcileAfter: null } });
     assert.equal((await app.inject({ method: 'POST', url: `${base}/${row.id}/reconcile`, headers: headers('SALES') })).statusCode, 200);
-    assert.equal((await service.get(row.id)).sourceUpdated, '2026-11-26 10:00:00');
+    assert.equal((await service.get(row.id)).sourceUpdated, '2026-11-25 10:00:00');
     assert.equal((await app.inject({ url: `${base}/${row.id}/position`, headers: headers('FINANCE') })).statusCode, 503);
     assert.equal(positionReads, 0);
     const timeout = { ...input, shipmentKey: `${key}-timeout`, number: `TIMEOUT-${key.toUpperCase()}` };
@@ -286,7 +288,7 @@ function subscriptionRow(rowNumber: number, number: string) {
   return { rowNumber, type: 'BL', number, carrier: 'TEST' };
 }
 
-test('initial detail worker fills imported and historical orders, deduplicates reads and retries empty or failed results', async () => {
+test('batch details start concurrently after confirmation without blocking submit; historical subscriptions wait for notices', { timeout: 10_000 }, async () => {
   await withBatchRoutes(async ({ db, app, key, service, calls, headers, upstream }) => {
     const oldBillId = `old-${key}`;
     const updated = '2026-11-26 12:00:00';
@@ -298,44 +300,58 @@ test('initial detail worker fills imported and historical orders, deduplicates r
       shipmentKey: `unconfirmed-${key}`, number: `UNCONFIRMED-${key}`, type: 'BL', carrier: 'TEST', state: 'ACTIVE',
     } });
     const reads: string[] = [];
-    const snapshot = (billId: string) => ({ billId, updated, vessel: 'QA SHIP', voyage: 'Q1', eta: null, ata: null, containers: [{
+    const snapshot = (billId: string) => ({ billId, updated, vessel: 'QA SHIP', voyage: 'Q1', originPort: 'XIAMEN', originPortCode: 'CNXMN', destinationPort: 'MANILA NORTH HARBOUR', destinationPortCode: 'PHMNN', eta: null, ata: null, upstream: {}, containers: [{
       number: 'MSCU1234567', events: [{ code: 'DLPT', label: 'Departed', time: updated, timeKind: 'actual',
         id: null, updated, location: 'QA PORT', vessel: 'QA SHIP', voyage: 'Q1' }],
     }] });
+    const number = `NEW-${key}`;
+    const secondNumber = `OTHER-${key}`;
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const confirmedCounts: number[] = [];
     upstream.detail = async billId => {
+      confirmedCounts.push(await db.oceanTrackingSubscription.count({
+        where: { number: { in: [number.toUpperCase(), secondNumber.toUpperCase()] }, state: 'ACTIVE', billId: { not: null } },
+      }));
       reads.push(billId);
-      if (billId === oldBillId) throw new OceanProviderError('unavailable');
+      await blocked;
       return { ...snapshot(billId), containers: [] };
     };
-    const number = `NEW-${key}`;
-    const [imported] = batchRows(await app.inject({ method: 'POST', url: `${trackingPath}/import/submit`,
-      headers: headers('ADMIN'), payload: { rows: [subscriptionRow(1, number)] },
-    }));
-    assert.ok(imported?.id);
-    assert.equal(reads.length, 0);
-    const fresh = await service.get(imported.id);
+    let importedId: string | undefined;
+    let secondId: string | undefined;
+    try {
+      const [imported, second] = await Promise.race([
+        app.inject({ method: 'POST', url: `${trackingPath}/import/submit`, headers: headers('ADMIN'),
+          payload: { rows: [subscriptionRow(1, number), subscriptionRow(2, secondNumber)] } }).then(batchRows),
+        delay(3_000, undefined, { ref: false }).then(() => assert.fail('Submit waited for blocked detail reads')),
+      ]);
+      importedId = imported?.id;
+      secondId = second?.id;
+      assert.ok(importedId && secondId);
+      for (let attempt = 0; reads.length < 2 && attempt < 100; attempt++) await delay(20);
+      assert.equal(reads.length, 2);
+      assert.deepEqual(confirmedCounts, [2, 2]);
+    } finally {
+      release();
+      await service.subscriptions.waitForBatchDetails();
+    }
+    const fresh = await service.get(importedId);
+    const second = await service.get(secondId);
     assert.ok(fresh.billId);
-    assert.equal(fresh.detail, null);
-    await Promise.all([service.processInitialDetails(), service.processInitialDetails(), service.reconcile(fresh.id)]);
-    assert.deepEqual([...reads].sort(), [fresh.billId, oldBillId].sort());
-    assert.equal((await service.get(fresh.id)).detail, null);
-    await service.processInitialDetails();
-    assert.equal(reads.length, 2);
-
-    await db.oceanTrackingSubscription.updateMany({ where: { id: { in: [legacy.id, fresh.id] } },
-      data: { reconcileAfter: new Date(Date.now() - 5 * 60_000) },
-    });
+    assert.deepEqual(fresh.detail, { ...snapshot(fresh.billId!), containers: [] });
+    assert.deepEqual(new Set(reads), new Set([fresh.billId, second.billId]));
     upstream.detail = async billId => { reads.push(billId); return snapshot(billId); };
-    await service.processInitialDetails();
+    await service.receive([{ id: oldBillId }]);
+    await service.processNotices();
+    assert.equal(reads.length, 3);
+    assert.equal(reads.at(-1), oldBillId);
     assert.deepEqual((await service.get(legacy.id)).detail, { ...snapshot(oldBillId), importDuplicate: true });
-    assert.deepEqual((await service.get(fresh.id)).detail, snapshot(fresh.billId));
-    await db.oceanTrackingSubscription.updateMany({ where: { id: { in: [legacy.id, fresh.id] } },
-      data: { reconcileAfter: null },
-    });
-    await service.processInitialDetails();
-    assert.equal(reads.length, 4);
+    assert.deepEqual((await service.get(fresh.id)).detail, { ...snapshot(fresh.billId!), containers: [] });
     upstream.detail = async billId => ({ ...snapshot(billId), updated: '2026-11-26 13:00:00', containers: [] });
-    assert.deepEqual((await service.reconcile(fresh.id)).detail, snapshot(fresh.billId));
+    await db.oceanTrackingSubscription.update({ where: { id: fresh.id }, data: { reconcileAfter: new Date(Date.now() - 2 * 60_000) } });
+    assert.deepEqual((await service.reconcile(fresh.id)).detail, {
+      ...snapshot(fresh.billId!), updated: '2026-11-26 13:00:00', containers: [],
+    });
     assert.equal(calls.length, 1);
   });
 });

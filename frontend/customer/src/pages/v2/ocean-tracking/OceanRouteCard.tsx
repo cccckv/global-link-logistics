@@ -25,6 +25,11 @@ export function OceanRouteCard({ model }: { readonly model: OceanRouteModel }) {
           <span>本柜业务阶段：<strong className="font-semibold text-slate-900">{PHASE_LABELS[phase]}</strong>{phase === 'arrived' && '（仅海运段）'}</span>
         </p>
       </div>
+      {model.portWarnings.length > 0 && (
+        <div role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs leading-5 text-amber-800">
+          {model.portWarnings.map(warning => <p key={warning}>{warning}</p>)}
+        </div>
+      )}
 
       <svg aria-hidden="true" viewBox={viewBox} className="block aspect-[2/1] w-full rounded-lg bg-sky-100 ring-1 ring-inset ring-sky-200/70">
         {landOffsets.map(x => (
@@ -58,7 +63,17 @@ export function OceanRouteCard({ model }: { readonly model: OceanRouteModel }) {
       </svg>
 
       {model.kind === 'empty' ? (
-        <p className="text-sm font-medium text-slate-700">{ROUTE_EMPTY_MESSAGE}</p>
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-slate-700">{ROUTE_EMPTY_MESSAGE}</p>
+          <dl className="grid grid-cols-2 gap-x-3">
+            {(['origin', 'destination'] as const).map(endpoint => (
+              <div key={endpoint} className="min-w-0 space-y-0.5">
+                <dt className="text-xs leading-5 text-slate-600">{endpoints[endpoint].label}</dt>
+                <dd className="text-sm font-medium leading-5 text-slate-900 [overflow-wrap:anywhere]">{model[`${endpoint}Label`] ?? '未提供'}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
       ) : (
         <dl className="grid grid-cols-2 gap-x-3">
           {(['origin', 'destination'] as const).map(endpoint => (
@@ -67,7 +82,7 @@ export function OceanRouteCard({ model }: { readonly model: OceanRouteModel }) {
                 <span aria-hidden="true" className={`size-2.5 shrink-0 rounded-full ${endpoints[endpoint].dot}`} />
                 {endpoints[endpoint].label}
               </dt>
-              <dd className="text-sm font-medium leading-5 text-slate-900 [overflow-wrap:anywhere]">{model[endpoint]?.name ?? '未核实'}</dd>
+              <dd className="text-sm font-medium leading-5 text-slate-900 [overflow-wrap:anywhere]">{model[`${endpoint}Label`] ?? '未核实'}</dd>
             </div>
           ))}
         </dl>

@@ -96078,6 +96078,12 @@
     "countryCd": "CN"
   },
   {
+    "portCode": "CNSTG",
+    "portNameEn": "GUANGAO PORT,SHANTOU (CN)",
+    "portName": "广澳港,汕头",
+    "countryCd": "CN"
+  },
+  {
     "portCode": "USJTW",
     "portNameEn": "JOHNSTOWN,NY",
     "portName": "JOHNSTOWN,NY",

@@ -299,6 +299,7 @@
   {"portCode":"CNNGB","latitude":29.949472222222223,"longitude":121.83166666666666,"coordinateSource":"Zhejiang MSA 浙航通〔2026〕1000号, point 1 (CGCS2000)"},
   {"portCode":"CNNJG","latitude":32.083333,"longitude":118.75,"coordinateSource":"NGA World Port Index (UN OCHA November 2025 mirror), 60000 NANJING"},
   {"portCode":"CNNSA","latitude":22.639433333333333,"longitude":113.6833,"coordinateSource":"UKHO Notice 2408(P)/25, section 2, first alongside point"},
+  {"portCode":"CNSTG","latitude":23.35,"longitude":116.729,"coordinateSource":"UN/LOCODE CNSTG / Shantou Guangao port reference; Trackingeyes push name GUANGAO PORT,SHANTOU (CN)"},
   {"portCode":"CNNTG","latitude":32,"longitude":120.8,"coordinateSource":"NGA World Port Index (UN OCHA November 2025 mirror), 59991 NANTONG"},
   {"portCode":"CNPLI","latitude":37.816667,"longitude":120.833333,"coordinateSource":"NGA World Port Index (UN OCHA November 2025 mirror), 60165 PENGLAI"},
   {"portCode":"CNQZH","latitude":21.733333,"longitude":108.583333,"coordinateSource":"NGA World Port Index (UN OCHA November 2025 mirror), 57820 QINZHOU"},

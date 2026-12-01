@@ -57,6 +57,21 @@ function validTime(value: unknown): string | null {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 19) === time ? raw : null;
 }
 
+// A notification without the snapshot fields is only a signal to fetch detail.
+// Empty strings and empty arrays are legitimate in a full snapshot.
+export function parseOceanPushSnapshot(billId: string, data: Record<string, unknown>) {
+  const fields = ['dataUpdateTime', 'vesselName', 'voyage', 'polCd', 'pol', 'podCd', 'pod', 'eta', 'ata', 'etd'];
+  const times = ['dataUpdateTime', 'eta', 'ata', 'etd'];
+  if (!fields.every(key => typeof data[key] === 'string') ||
+      !times.every(key => data[key] === '' || !!validTime(data[key])) || !Array.isArray(data.ctnrInfos) ||
+      !data.ctnrInfos.every(raw => {
+        const container = record(raw);
+        return !!text(container.ctnrNo) && Array.isArray(container.ctnrStatus) &&
+          container.ctnrStatus.every(event => !!text(record(event).statusCd) && !!validTime(record(event).eventTime));
+      })) return null;
+  return normalizeOceanDetail(billId, data);
+}
+
 function subscriptionPayload(input: SubscriptionInput) {
   const specified = input.type === 'CN' ? undefined : input.specifiedContainer;
   const sino = input.carrier === 'SINO' && input.type === 'BL';
@@ -245,31 +260,7 @@ export class OceanTrackingProvider {
   async detail(billId: string) {
     const data = await this.lookup('/api/oceanbill/oceanBill', billId);
     if (data.id !== billId) throw new OceanProviderError('unavailable');
-    return {
-      // Keep the complete authenticated upstream snapshot. The normalized fields
-      // below are for application use, but must not be the only copy we retain.
-      upstream: data as Prisma.InputJsonValue,
-      billId, updated: validTime(data.dataUpdateTime), vessel: text(data.vesselName), voyage: text(data.voyage),
-      originPort: text(data.pol), ...(text(data.polCd) ? { originPortCode: text(data.polCd) } : {}),
-      destinationPort: text(data.pod), ...(text(data.podCd) ? { destinationPortCode: text(data.podCd) } : {}),
-      eta: validTime(data.eta), ata: validTime(data.ata),
-      containers: rows(data.ctnrInfos).flatMap((raw) => {
-        const container = record(raw);
-        const number = text(container.ctnrNo);
-        if (!number) return [];
-        const events = rows(container.ctnrStatus).flatMap((eventRaw) => {
-          const event = record(eventRaw);
-          const code = text(event.statusCd);
-          const time = validTime(event.eventTime);
-          if (!code || !time) return [];
-          const timeKind = event.isEstimate === true ? 'estimated' : event.isEstimate === false ? 'actual' : 'unknown';
-          return [{ id: text(event.id), code, time, timeKind, updated: validTime(event.dateUpdateTime),
-            label: text(event.statusDesc) ?? text(event.statusDescEn) ?? code,
-            location: text(event.place), vessel: text(event.vesselName), voyage: text(event.voyage) }];
-        });
-        return [{ number, events }];
-      }),
-    };
+    return normalizeOceanDetail(billId, data);
   }
 
   async position(billId: string) {
@@ -287,4 +278,31 @@ export class OceanTrackingProvider {
       ? { ...latest, upstream: data as Prisma.InputJsonValue }
       : { vessel, upstream: data as Prisma.InputJsonValue };
   }
+}
+
+function normalizeOceanDetail(billId: string, data: Record<string, unknown>) {
+  const etd = validTime(data.etd);
+  return {
+    upstream: data as Prisma.InputJsonValue,
+    billId, updated: validTime(data.dataUpdateTime), vessel: text(data.vesselName), voyage: text(data.voyage),
+    originPort: text(data.pol), ...(text(data.polCd) ? { originPortCode: text(data.polCd) } : {}),
+    destinationPort: text(data.pod), ...(text(data.podCd) ? { destinationPortCode: text(data.podCd) } : {}),
+    eta: validTime(data.eta), ata: validTime(data.ata), ...(etd ? { etd } : {}),
+    containers: rows(data.ctnrInfos).flatMap((raw) => {
+      const container = record(raw);
+      const number = text(container.ctnrNo);
+      if (!number) return [];
+      const events = rows(container.ctnrStatus).flatMap((eventRaw) => {
+        const event = record(eventRaw);
+        const code = text(event.statusCd);
+        const time = validTime(event.eventTime);
+        if (!code || !time) return [];
+        const timeKind = event.isEstimate === true ? 'estimated' : event.isEstimate === false ? 'actual' : 'unknown';
+        return [{ id: text(event.id), code, time, timeKind, updated: validTime(event.dateUpdateTime),
+          label: text(event.statusDesc) ?? text(event.statusDescEn) ?? code,
+          location: text(event.place), vessel: text(event.vesselName), voyage: text(event.voyage) }];
+      });
+      return [{ number, events }];
+    }),
+  };
 }

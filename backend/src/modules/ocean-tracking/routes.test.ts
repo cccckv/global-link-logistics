@@ -15,7 +15,7 @@ import type { OceanClient } from './service';
 import { OceanProviderError } from './provider';
 import type { BatchSubscriptionResult, SubscriptionInput } from './provider';
 
-test('routes enforce roles, durable idempotency and untrusted callback isolation in PostgreSQL', async () => {
+test('routes enforce roles, durable idempotency and authenticated push snapshots in PostgreSQL', async () => {
   const url = process.env.OCEAN_TRACKING_TEST_DATABASE_URL;
   assert.ok(url, 'Set OCEAN_TRACKING_TEST_DATABASE_URL to an isolated migrated database');
   assert.match(new URL(url).searchParams.get('schema') ?? '', /qa|test/);
@@ -47,7 +47,12 @@ test('routes enforce roles, durable idempotency and untrusted callback isolation
   const app = Fastify();
   await app.register(jwt, { secret: randomUUID() });
   app.decorate('authenticate', async request => { await request.jwtVerify(); });
-  await app.register(oceanTrackingRoutes, { service, runWorker: false });
+  const pushToken = randomUUID();
+  await app.register(oceanTrackingRoutes, { service, pushToken });
+  const push = (payload: object[], token: string | null = pushToken) => app.inject({
+    method: 'POST', url: '/api/integrations/ocean-tracking/events',
+    headers: token === null ? {} : { 'x-ocean-tracking-push-token': token }, payload,
+  });
   const headers = (userRole: string) => ({ authorization: `Bearer ${app.jwt.sign({ userRole })}` });
   const base = '/api/v2/ocean-tracking/subscriptions';
   const input = { shipmentKey: key, type: 'BL', number: `BILL-${key.toUpperCase()}`, carrier: 'TEST' };
@@ -61,13 +66,17 @@ test('routes enforce roles, durable idempotency and untrusted callback isolation
     const row = await db.oceanTrackingSubscription.findUniqueOrThrow({ where: { shipmentKey: key } });
     assert.equal(row.state, 'ACTIVE');
     assert.equal((await app.inject({ method: 'POST', url: base, headers: headers('ADMIN'), payload: { ...input, number: 'OTHER' } })).statusCode, 409);
-    const callback = await app.inject({ method: 'POST', url: '/api/integrations/ocean-tracking/events', payload: [{ id: billId, vesselName: 'FORGED' }] });
+    const readsAfterCreate = reads;
+    const incomplete = { id: billId, vesselName: 'INCOMPLETE' };
+    assert.equal((await push([incomplete], null)).statusCode, 401);
+    assert.equal((await push([incomplete], randomUUID())).statusCode, 401);
+    assert.equal(await db.oceanTrackingNotice.count({ where: { billId } }), 0);
+    const callback = await push([incomplete]);
     assert.equal(callback.json().code, 200);
     assert.equal(await db.oceanTrackingNotice.count({ where: { billId } }), 1);
-    assert.equal((await service.get(row.id)).detail, null);
-    assert.equal(reads, 0);
-    await service.processNotices();
-    assert.equal(reads, 1);
+    assert.deepEqual((await service.get(row.id)).detail, row.detail);
+    assert.equal(reads, readsAfterCreate);
+    assert.equal((await db.oceanTrackingNotice.findFirstOrThrow({ where: { billId } })).appliedAt, null);
     const detailResponse = await app.inject({ url: `${base}/${row.id}`, headers: headers('FINANCE') });
     assert.equal(detailResponse.json().data.detail.vessel, 'SHIP');
     assert.equal(detailResponse.json().data.detail.originPortCode, 'CNXMN');
@@ -96,6 +105,41 @@ test('routes enforce roles, durable idempotency and untrusted callback isolation
     await db.oceanTrackingSubscription.update({ where: { id: row.id }, data: { reconcileAfter: null } });
     assert.equal((await app.inject({ method: 'POST', url: `${base}/${row.id}/reconcile`, headers: headers('SALES') })).statusCode, 200);
     assert.equal((await service.get(row.id)).sourceUpdated, '2026-11-25 10:00:00');
+    const full = { id: billId, vesselName: 'PUSH SHIP', voyage: 'V2', dataUpdateTime: '2026-11-24 10:00:00',
+      polCd: 'CNXMN', pol: 'XIAMEN', podCd: 'PHMNN', pod: 'MANILA NORTH HARBOUR', pldCd: 'IGNORE',
+      etd: '2026-11-23 10:00:00', eta: '2026-11-24 10:00:00', ata: '2026-11-24 10:00:00',
+      ctnrInfos: [{ ctnrNo: 'BOX-A', ctnrStatus: [{ statusCd: 'BDAR', eventTime: '2026-11-24 10:00:00', isEstimate: false }] }] };
+    const boxNo = `PUSH-${key}`;
+    full.ctnrInfos[0].ctnrNo = boxNo;
+    const container = await db.containerMaster.create({ data: { containerNo: boxNo, blNumber: input.number } });
+    const unrelated = await db.containerMaster.create({ data: { containerNo: `OTHER-${boxNo}`, blNumber: input.number } });
+    const beforePushReads = reads;
+    assert.equal((await push([full, { ...full, id: `unknown-${billId}` }])).json().code, 200);
+    const pushed = await service.get(row.id);
+    assert.equal(pushed.sourceUpdated, full.dataUpdateTime);
+    assert.deepEqual(pushed.detail && (pushed.detail as { upstream?: unknown }).upstream, full);
+    assert.equal((pushed.detail as { destinationPortCode?: string }).destinationPortCode, full.podCd);
+    const synced = await db.containerMaster.findUniqueOrThrow({ where: { id: container.id } });
+    assert.equal(synced.actualArrivalDate?.toISOString(), '2026-11-24T10:00:00.000Z');
+    assert.equal(synced.sailingDate?.toISOString(), '2026-11-23T10:00:00.000Z');
+    assert.ok(synced.destinationPort);
+    assert.equal((await db.containerMaster.findUniqueOrThrow({ where: { id: unrelated.id } })).actualArrivalDate, null);
+    const overlapping = { ...input, shipmentKey: `${key}-covered`, specifiedContainer: boxNo };
+    const batchRows = [{ rowNumber: 2, fields: { type: 'BL' as const, number: input.number, carrier: 'TEST', specifiedContainer: boxNo.toUpperCase() } }];
+    const [reused, imported] = await Promise.all([service.create(overlapping), service.subscriptions.submit(batchRows)]);
+    assert.equal(reused.id, row.id);
+    assert.equal(imported[0]?.status, 'duplicate');
+    assert.equal(imported[0]?.id, row.id);
+    assert.equal(subscriptions, 1);
+    const empty = { ...full, vesselName: '', dataUpdateTime: '', eta: '', etd: '', ata: '', ctnrInfos: [] };
+    const duplicatePush = await Promise.all([empty, empty].map(item => push([item])));
+    assert.deepEqual(duplicatePush.map(response => response.statusCode), [200, 200]);
+    assert.equal((await push([full])).statusCode, 200); // Retry must not put the old snapshot back.
+    const emptied = await service.get(row.id);
+    assert.equal(emptied.sourceUpdated, null);
+    assert.deepEqual(emptied.detail && (emptied.detail as { containers?: unknown }).containers, []);
+    assert.equal(reads, beforePushReads);
+    assert.equal(await db.oceanTrackingNotice.count({ where: { billId } }), 3);
     assert.equal((await app.inject({ url: `${base}/${row.id}/position`, headers: headers('FINANCE') })).statusCode, 503);
     assert.equal(positionReads, 0);
     const timeout = { ...input, shipmentKey: `${key}-timeout`, number: `TIMEOUT-${key.toUpperCase()}` };
@@ -110,11 +154,12 @@ test('routes enforce roles, durable idempotency and untrusted callback isolation
     const confirmed = await db.oceanTrackingSubscription.findUniqueOrThrow({ where: { shipmentKey: duplicate.shipmentKey } });
     assert.equal(confirmed.billId, `confirmed-${key}`);
     assert.equal(subscriptions, 3);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/integrations/ocean-tracking/events', payload: [{ id: 123 }] })).statusCode, 400);
+    assert.equal((await push([{ id: 123 }])).statusCode, 400);
   } finally {
     await app.close();
-    await db.oceanTrackingNotice.deleteMany({ where: { billId } });
-    await db.oceanTrackingSubscription.deleteMany({ where: { shipmentKey: { in: [key, `${key}-timeout`, `${key}-duplicate`] } } });
+    await db.oceanTrackingNotice.deleteMany({ where: { billId: { in: [billId, `unknown-${billId}`] } } });
+    await db.oceanTrackingSubscription.deleteMany({ where: { shipmentKey: { in: [key, `${key}-timeout`, `${key}-duplicate`, `${key}-covered`] } } });
+    await db.containerMaster.deleteMany({ where: { containerNo: { in: [`PUSH-${key}`, `OTHER-PUSH-${key}`] } } });
     await db.$disconnect();
   }
 });
@@ -139,7 +184,6 @@ test('customers only receive their own sea containers and their latest actual lo
   app.decorate('authenticate', async request => { await request.jwtVerify(); });
   await app.register(oceanTrackingRoutes, {
     service: new OceanTrackingService(db, { listCarriers: offline, subscribeBatch: offline, subscribe: offline, detail: offline, position: offline }),
-    runWorker: false,
   });
   const lookup = (id: string, user?: { readonly userId: string; readonly userRole: string }) => app.inject({
     url: `/api/v2/ocean-tracking/customer/waybills/${encodeURIComponent(id)}/container`,
@@ -233,7 +277,7 @@ async function withBatchRoutes(run: (fixture: {
     subscribeBatch: async rows => { calls.push([...rows]); return upstream.batch(rows); },
     detail: id => upstream.detail(id), position: offlineRead,
   });
-  await app.register(oceanTrackingRoutes, { runWorker: false, service });
+  await app.register(oceanTrackingRoutes, { service });
   const headers = (role?: string): Record<string, string> => role ? { authorization: `Bearer ${app.jwt.sign({ userRole: role })}` } : {};
   try {
     await run({ db, app, key, service, calls, headers, upstream });
@@ -288,7 +332,7 @@ function subscriptionRow(rowNumber: number, number: string) {
   return { rowNumber, type: 'BL', number, carrier: 'TEST' };
 }
 
-test('batch details start concurrently after confirmation without blocking submit; historical subscriptions wait for notices', { timeout: 10_000 }, async () => {
+test('batch details start concurrently without blocking submit; historical subscriptions accept complete pushes without fetching', { timeout: 10_000 }, async () => {
   await withBatchRoutes(async ({ db, app, key, service, calls, headers, upstream }) => {
     const oldBillId = `old-${key}`;
     const updated = '2026-11-26 12:00:00';
@@ -341,11 +385,14 @@ test('batch details start concurrently after confirmation without blocking submi
     assert.deepEqual(fresh.detail, { ...snapshot(fresh.billId!), containers: [] });
     assert.deepEqual(new Set(reads), new Set([fresh.billId, second.billId]));
     upstream.detail = async billId => { reads.push(billId); return snapshot(billId); };
-    await service.receive([{ id: oldBillId }]);
-    await service.processNotices();
-    assert.equal(reads.length, 3);
-    assert.equal(reads.at(-1), oldBillId);
-    assert.deepEqual((await service.get(legacy.id)).detail, { ...snapshot(oldBillId), importDuplicate: true });
+    const payload = { id: oldBillId, dataUpdateTime: updated, vesselName: 'QA SHIP', voyage: 'Q1',
+      polCd: 'CNXMN', pol: 'XIAMEN', podCd: 'PHMNN', pod: 'MANILA NORTH HARBOUR', etd: '', eta: '', ata: '', ctnrInfos: [] };
+    await service.receive([{ id: oldBillId, payload }]);
+    assert.equal(reads.length, 2);
+    assert.deepEqual((await service.get(legacy.id)).detail, {
+      ...snapshot(oldBillId), containers: [], upstream: payload, importDuplicate: true,
+    });
+    await db.oceanTrackingNotice.deleteMany({ where: { billId: oldBillId } });
     assert.deepEqual((await service.get(fresh.id)).detail, { ...snapshot(fresh.billId!), containers: [] });
     upstream.detail = async billId => ({ ...snapshot(billId), updated: '2026-11-26 13:00:00', containers: [] });
     await db.oceanTrackingSubscription.update({ where: { id: fresh.id }, data: { reconcileAfter: new Date(Date.now() - 2 * 60_000) } });

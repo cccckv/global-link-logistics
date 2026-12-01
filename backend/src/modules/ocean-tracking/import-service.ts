@@ -103,10 +103,14 @@ function batchKey(key: string, fields: Fields): string {
   return batchKeyPrefix + createHash('sha256').update(`${key}:${fields.includeHistory === true}`).digest('hex');
 }
 
-async function hasBlOverlap(db: Prisma.TransactionClient, fields: Fields): Promise<boolean> {
-  if (fields.type !== 'BL') return false;
+async function classifyBlOverlap(db: Prisma.TransactionClient, fields: Fields) {
+  if (fields.type !== 'BL') return { blocked: false };
   const overlap = await findOceanBlOverlap(db, fields.carrier, fields.number, fields.specifiedContainer);
-  return Boolean(overlap.automatic || overlap.subscriptions.length);
+  // A whole-bill subscription can serve a specified-container request only if
+  // its confirmed snapshot actually names that container.
+  const box = fields.specifiedContainer;
+  const existing = box ? overlap.subscriptions.find(row => coversContainer(row, box)) : undefined;
+  return { existing, blocked: Boolean(overlap.automatic || overlap.subscriptions.length) };
 }
 
 async function findIdentities(db: Prisma.TransactionClient, fields: ReadonlyMap<string, Fields>) {
@@ -317,14 +321,16 @@ export class OceanSubscriptionWriter {
       if (containerId && !await this.db.containerMaster.findUnique({ where: { id: containerId } })) {
         throw new OceanTrackingError(400, '绑定货柜不存在');
       }
-      const beforeLock = reusable(await findIdentities(this.db, identity));
+      const beforeLock = reusable(await findIdentities(this.db, identity)) ?? (await classifyBlOverlap(this.db, fields)).existing;
       const allowed = beforeLock ? undefined : (await this.provider.listCarriers()).some(carrier => carrier.code === fields.carrier);
       const claim = await this.db.$transaction(async tx => {
         await lockOceanSubscriptionScopes(tx, identity.values(), shipmentKey);
         const exact = await replay(tx);
         if (exact) return { row: exact, send: false };
-        const existing = reusable(await findIdentities(tx, identity));
-        if (!existing && await hasBlOverlap(tx, fields)) throw new OceanTrackingError(409, uncertain);
+        const exactIdentity = reusable(await findIdentities(tx, identity));
+        const overlap = exactIdentity ? undefined : await classifyBlOverlap(tx, fields);
+        const existing = exactIdentity ?? overlap?.existing;
+        if (!existing && overlap?.blocked) throw new OceanTrackingError(409, uncertain);
         if (!existing && allowed === undefined) throw new OceanTrackingError(429, '订阅状态已变化，尚未发送，请重试');
         if (!existing && !allowed) throw new OceanTrackingError(400, invalidCarrier);
         const data = { shipmentKey, containerId, carrier: fields.carrier, type: fields.type, number: fields.number,
@@ -359,7 +365,10 @@ export class OceanSubscriptionWriter {
     const matches = matchBatch(await findIdentities(this.db, identities));
     const blocked = new Set<string>();
     for (const [key, fields] of identities) {
-      if (!matches.reusableByIdentity.has(key) && await hasBlOverlap(this.db, fields)) blocked.add(key);
+      if (matches.reusableByIdentity.has(key)) continue;
+      const overlap = await classifyBlOverlap(this.db, fields);
+      if (overlap.existing) matches.reusableByIdentity.set(key, overlap.existing);
+      else if (overlap.blocked) blocked.add(key);
     }
     return resultRows(rows, matches, undefined, blocked);
   }
@@ -369,7 +378,7 @@ export class OceanSubscriptionWriter {
     return queue.run(async () => {
       const preflight = matchBatch(await findIdentities(this.db, identities));
       if (rows.every(row => !('fields' in row) || preflight.reusableByIdentity.has(identityKey(row.fields)) ||
-          preflight.attempts.has(batchKey(identityKey(row.fields), row.fields)))) return resultRows(rows, preflight);
+          preflight.attempts.has(batchKey(identityKey(row.fields), row.fields)))) return this.results(rows);
       let allowed: Set<string>;
       try { allowed = new Set((await this.provider.listCarriers()).map(carrier => carrier.code)); }
       catch (error) {
@@ -388,7 +397,9 @@ export class OceanSubscriptionWriter {
           const key = identityKey(fields);
           if (claimed.has(key) || blocked.has(key) || matches.reusableByIdentity.has(key) ||
               matches.attempts.has(batchKey(key, fields))) continue;
-          if (await hasBlOverlap(tx, fields)) { blocked.add(key); continue; }
+          const overlap = await classifyBlOverlap(tx, fields);
+          if (overlap.existing) { matches.reusableByIdentity.set(key, overlap.existing); continue; }
+          if (overlap.blocked) { blocked.add(key); continue; }
           if (!allowed.has(fields.carrier)) { rejected.add(key); continue; }
           const row = await tx.oceanTrackingSubscription.create({ data: {
             shipmentKey: batchKey(key, fields), state: 'PENDING', number: fields.number, type: fields.type,

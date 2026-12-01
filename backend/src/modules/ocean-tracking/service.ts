@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { OceanTrackingSubscription, PrismaClient } from '@prisma/client';
-import { OceanProviderError } from './provider';
+import { OceanProviderError, parseOceanPushSnapshot } from './provider';
 import { OceanSubscriptionWriter, OceanTrackingError, upstreamDuplicate } from './import-service';
 import type { OceanClient } from './import-service';
 import { listStaffOrders, summarizeStaffContainers } from './staff-orders';
@@ -22,7 +22,7 @@ const initialDetailRetryMs = 5 * 60_000;
 
 type OceanTrackingNoticeInput = {
   readonly id: string;
-  readonly payload?: unknown;
+  readonly payload?: Record<string, unknown>;
 };
 
 function jsonInput(value: unknown): Prisma.InputJsonValue {
@@ -119,16 +119,17 @@ function reconcileDue(now: Date, initialOnly: boolean): Prisma.OceanTrackingSubs
   return { OR: [{ reconcileAfter: null }, { reconcileAfter: { lte: cutoff } }] };
 }
 
-async function syncOfficialArrivalDates(db: PrismaClient, subscription: { type: string; number: string }, detail: Awaited<ReturnType<OceanClient['detail']>>) {
+async function syncOfficialArrivalDates(db: Prisma.TransactionClient, subscription: { type: string; number: string }, detail: Awaited<ReturnType<OceanClient['detail']>>) {
   const bill = normalizeOceanIdentifier(subscription.number);
-  if (normalizeOceanIdentifier(subscription.type) !== 'BL' || !bill || (!detail.eta && !detail.ata)) return;
+  if (normalizeOceanIdentifier(subscription.type) !== 'BL' || !bill || (!detail.etd && !detail.eta && !detail.ata)) return;
   const officialNumbers = new Set(detail.containers.map(({ number }) => normalizeOceanIdentifier(number)));
   if (!officialNumbers.size) return;
   const matched = await db.$queryRaw<{ id: string; containerNo: string; blNumber: string }[]>`
     SELECT "id", "containerNo", "blNumber" FROM "ContainerMaster"
     WHERE ${foldOceanIdentifier(Prisma.sql`"blNumber"`)} = ${bill}
-      AND ${foldOceanIdentifier(Prisma.sql`"containerNo"`)} IN (${Prisma.join([...officialNumbers])})`;
+      AND ${foldOceanIdentifier(Prisma.sql`"containerNo"`)} IN (${Prisma.join([...officialNumbers])}) ORDER BY "id"`;
   const data: Prisma.ContainerMasterUpdateManyMutationInput = {
+    ...(detail.etd ? { sailingDate: new Date(`${detail.etd.replace(' ', 'T')}Z`) } : {}),
     ...(detail.eta ? { eta: new Date(`${detail.eta.replace(' ', 'T')}Z`) } : {}),
     ...(detail.ata ? { actualArrivalDate: new Date(`${detail.ata.replace(' ', 'T')}Z`) } : {}),
   };
@@ -139,7 +140,7 @@ async function syncOfficialArrivalDates(db: PrismaClient, subscription: { type: 
   }
 }
 
-async function syncOfficialPorts(db: PrismaClient, subscription: { type: string; number: string }, detail: Awaited<ReturnType<OceanClient['detail']>>) {
+async function syncOfficialPorts(db: Prisma.TransactionClient, subscription: { type: string; number: string }, detail: Awaited<ReturnType<OceanClient['detail']>>) {
   const bill = normalizeOceanIdentifier(subscription.number);
   if (normalizeOceanIdentifier(subscription.type) !== 'BL' || !bill ||
       (!detail.originPort && !detail.destinationPort && !detail.originPortCode && !detail.destinationPortCode)) return;
@@ -156,7 +157,7 @@ async function syncOfficialPorts(db: PrismaClient, subscription: { type: string;
   const matched = await db.$queryRaw<{ id: string; containerNo: string; blNumber: string }[]>`
     SELECT "id", "containerNo", "blNumber" FROM "ContainerMaster"
     WHERE ${foldOceanIdentifier(Prisma.sql`"blNumber"`)} = ${bill}
-      AND ${foldOceanIdentifier(Prisma.sql`"containerNo"`)} IN (${Prisma.join([...officialNumbers])})`;
+      AND ${foldOceanIdentifier(Prisma.sql`"containerNo"`)} IN (${Prisma.join([...officialNumbers])}) ORDER BY "id"`;
   for (const container of matched) {
     if (!officialNumbers.has(normalizeOceanIdentifier(container.containerNo))) continue;
     await db.containerMaster.updateMany({
@@ -239,9 +240,6 @@ export class OceanTrackingService {
     });
     await syncOfficialArrivalDates(this.db, row, detail);
     await syncOfficialPorts(this.db, row, detail);
-    await this.db.oceanTrackingNotice.updateMany({
-      where: { billId: row.billId, receivedAt: { lte: now }, appliedAt: null }, data: { appliedAt: new Date() },
-    });
     return this.get(id);
   }
 
@@ -272,36 +270,28 @@ export class OceanTrackingService {
   }
 
   async receive(items: readonly OceanTrackingNoticeInput[]) {
-    // Keep the official callback for audit/replay, but only its bill id can trigger an authenticated detail read.
-    await this.db.$transaction(items.map(item => {
-      const key = createHash('sha256').update(item.id).digest('hex');
-      const payload = jsonInput(item.payload ?? { id: item.id });
-      return this.db.oceanTrackingNotice.upsert({ where: { key },
-        create: { key, billId: item.id, payload },
-        update: { billId: item.id, payload, receivedAt: new Date(), appliedAt: null },
+    for (const item of items) {
+      const input = item.payload ?? { id: item.id };
+      const key = 'push:' + createHash('sha256').update(JSON.stringify([item.id, input])).digest('hex');
+      const payload = jsonInput(input);
+      const detail = parseOceanPushSnapshot(item.id, input);
+      await this.db.$transaction(async tx => {
+        const inserted = await tx.oceanTrackingNotice.createMany({
+          data: { key, billId: item.id, payload }, skipDuplicates: true,
+        });
+        if (!inserted.count) return;
+        const row = await tx.oceanTrackingSubscription.findUnique({ where: { billId: item.id } });
+        // Archive-only notices remain unapplied; no worker polls them or fetches detail.
+        if (!detail || !row || row.state !== 'ACTIVE') return;
+        const snapshot = upstreamDuplicate(row) ? { ...detail, importDuplicate: true } : detail;
+        await tx.oceanTrackingSubscription.update({ where: { id: row.id }, data: {
+          detail: jsonInput(snapshot), sourceUpdated: detail.updated,
+        } });
+        await syncOfficialArrivalDates(tx, row, detail);
+        await syncOfficialPorts(tx, row, detail);
+        await tx.oceanTrackingNotice.update({ where: { key }, data: { appliedAt: new Date() } });
       });
-    }));
-  }
-
-  async processNotices() {
-    let cursor: { readonly key: string } | undefined;
-    while (true) {
-      const notices = await this.db.oceanTrackingNotice.findMany({
-        where: { appliedAt: null }, take: 100,
-        orderBy: { key: 'asc' },
-        ...(cursor ? { cursor, skip: 1 } : {}),
-      });
-      const last = notices.at(-1);
-      if (!last) return;
-      for (const notice of notices) {
-        const row = await this.db.oceanTrackingSubscription.findUnique({ where: { billId: notice.billId } });
-        if (!row) continue;
-        try { await this.reconcile(row.id); } catch (error) {
-          if (!(error instanceof OceanProviderError)) throw error;
-        }
-      }
-      if (notices.length < 100) return;
-      cursor = { key: last.key };
     }
   }
+
 }

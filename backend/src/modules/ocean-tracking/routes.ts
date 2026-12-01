@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { PrismaClient } from '@prisma/client';
 import { LocalCarriers } from './local-carriers';
@@ -36,7 +37,9 @@ async function readWorkbook(request: FastifyRequest): Promise<Buffer> {
   return Buffer.from(await file.arrayBuffer());
 }
 
-export async function oceanTrackingRoutes(app: FastifyInstance, options: { service?: OceanTrackingService; runWorker?: boolean }) {
+export async function oceanTrackingRoutes(app: FastifyInstance, options: {
+  service?: OceanTrackingService; pushToken?: string;
+}) {
   const db = options.service ? undefined : new PrismaClient();
   const provider = new OceanTrackingProvider({
     companyCode: process.env.OCEAN_TRACKING_COMPANY_CODE ?? '', secret: process.env.OCEAN_TRACKING_SECRET ?? '',
@@ -50,6 +53,9 @@ export async function oceanTrackingRoutes(app: FastifyInstance, options: { servi
   const carrierTimer = syncEnabled ? setInterval(refresh, 5 * 60_000) : undefined;
   carrierTimer?.unref();
   const service = options.service ?? new OceanTrackingService(db ?? new PrismaClient(), provider);
+  const pushToken = options.pushToken ?? process.env.OCEAN_TRACKING_PUSH_TOKEN;
+  const digest = (value: string) => createHash('sha256').update(value).digest();
+  const pushTokenDigest = pushToken && pushToken.length >= 32 ? digest(pushToken) : undefined;
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof OceanTrackingError || error instanceof OceanTrackingWorkbookError) {
       return reply.code(error.statusCode).send({ error: error.message });
@@ -138,6 +144,13 @@ export async function oceanTrackingRoutes(app: FastifyInstance, options: { servi
     reply.code(503).send({ error: '船位查询暂未开放' }));
   app.post<{ Body: OceanTrackingPushItem[] }>('/api/integrations/ocean-tracking/events', {
     bodyLimit: 1024 * 1024,
+    onRequest: async (request, reply) => {
+      const token = request.headers['x-ocean-tracking-push-token'];
+      if (!pushTokenDigest) return reply.code(503).send({ error: '推送鉴权未配置' });
+      if (typeof token !== 'string' || !timingSafeEqual(pushTokenDigest, digest(token))) {
+        return reply.code(401).send({ error: '推送鉴权失败' });
+      }
+    },
     preValidation: async (request, reply) => {
       const body: unknown = request.body;
       if (!Array.isArray(body) || body.length < 1 || body.length > 100 || body.some(item =>
@@ -147,25 +160,15 @@ export async function oceanTrackingRoutes(app: FastifyInstance, options: { servi
       }
     },
     schema: { body: { type: 'array', minItems: 1, maxItems: 100,
-      items: { type: 'object', required: ['id'], properties: { id: { type: 'string', minLength: 1, maxLength: 128 } } },
+      items: { type: 'object', required: ['id'], properties: { id: { type: 'string', minLength: 1, maxLength: 128, pattern: '^\\S+$' } } },
     } },
   }, async request => {
     await service.receive(request.body.map(item => ({ id: item.id, payload: item })));
     return { code: 200, type: 'S', message: null, time: new Date().toISOString().slice(0, 19).replace('T', ' ') };
   });
-  let running = false;
-  const timer = options.runWorker === false ? undefined : setInterval(async () => {
-    if (running) return;
-    running = true;
-    try { await service.processNotices(); } catch { // no-excuse-ok: catch -- background boundary, preserve durable notices for retry
-      app.log.error('Ocean notification processing failed; notices retained');
-    } finally { running = false; }
-  }, 60_000);
-  timer?.unref();
   app.addHook('onClose', async () => {
     if (carrierTimer) clearInterval(carrierTimer);
     await refreshing;
-    if (timer) clearInterval(timer);
     await service.subscriptions.waitForBatchDetails();
     await db?.$disconnect();
   });

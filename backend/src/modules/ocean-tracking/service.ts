@@ -30,12 +30,114 @@ function jsonInput(value: unknown): Prisma.InputJsonValue {
   return JSON.parse(serialized === undefined ? '{}' : serialized) as Prisma.InputJsonValue;
 }
 
-function jsonRecord(value: Prisma.JsonValue | null): Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : {};
+function jsonRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
+}
+
+function textField(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 function normalized(value: unknown): string {
   return typeof value === 'string' ? normalizeOceanIdentifier(value) : '';
+}
+
+type PushSubscriptionIdentity = {
+  readonly type: string;
+  readonly number: string;
+  readonly carrier: string;
+  readonly containers: readonly string[];
+};
+
+function pushSubscriptionIdentity(payload: Record<string, unknown>, detail: ReturnType<typeof parseOceanPushSnapshot>): PushSubscriptionIdentity | null {
+  if (!detail) return null;
+  const type = normalized(payload.blType || payload.type);
+  const carrier = normalized(payload.carrierCd || payload.carrier);
+  const number = normalized(type === 'CN'
+    ? payload.referenceNo || payload.ctnrNo
+    : type === 'BK' ? payload.bkgNo || payload.referenceNo : payload.blNo);
+  const containers = detail.containers.map(container => normalized(container.number)).filter(Boolean);
+  if (!['BL', 'BK', 'CN'].includes(type) || !number || !carrier || !containers.length) return null;
+  return { type, number, carrier, containers };
+}
+
+function subscriptionContainers(row: OceanTrackingSubscription): Set<string> {
+  const values = new Set<string>();
+  if (row.specified) values.add(normalized(row.specified));
+  const detail = jsonRecord(row.detail);
+  if (Array.isArray(detail.containers)) {
+    for (const container of detail.containers) {
+      const number = normalized(jsonRecord(container).number);
+      if (number) values.add(number);
+    }
+  }
+  return values;
+}
+
+function pushShipmentKey(payload: Record<string, unknown>, billId: string): string {
+  const localKey = textField(payload.localKey);
+  if (localKey) return localKey;
+  return `ocean-push:${createHash('sha256').update(billId).digest('hex')}`;
+}
+
+async function findPushSubscription(
+  tx: Prisma.TransactionClient,
+  identity: PushSubscriptionIdentity,
+): Promise<OceanTrackingSubscription | null> {
+  const candidates = await tx.oceanTrackingSubscription.findMany({
+    where: { state: { notIn: ['REJECTED', 'DUPLICATE'] } },
+    orderBy: [{ state: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+  });
+  const boxes = new Set(identity.containers);
+  return candidates.find(row => normalized(row.carrier) === identity.carrier &&
+    [...subscriptionContainers(row)].some(container => boxes.has(container)) &&
+    (normalized(row.number) === identity.number || identity.type === 'CN')) ?? null;
+}
+
+async function applyPushSubscription(
+  tx: Prisma.TransactionClient,
+  payload: Record<string, unknown>,
+  billId: string,
+  detail: NonNullable<ReturnType<typeof parseOceanPushSnapshot>>,
+): Promise<OceanTrackingSubscription | null> {
+  const identity = pushSubscriptionIdentity(payload, detail);
+  if (!identity) return null;
+  const existing = await tx.oceanTrackingSubscription.findUnique({ where: { billId } });
+  const canonical = existing ?? await findPushSubscription(tx, identity);
+  const data = {
+    state: 'ACTIVE',
+    billId,
+    detail: jsonInput(detail),
+    sourceUpdated: detail.updated,
+  };
+  if (canonical) {
+    const updated = await tx.oceanTrackingSubscription.update({ where: { id: canonical.id }, data });
+    const duplicates = await tx.oceanTrackingSubscription.findMany({
+      where: { id: { not: canonical.id }, state: { notIn: ['REJECTED', 'DUPLICATE'] } },
+    });
+    const boxes = new Set(identity.containers);
+    for (const duplicate of duplicates) {
+      const sameNumber = normalized(duplicate.number) === normalized(canonical.number) ||
+        (identity.type === 'CN' && duplicate.type === 'CN' && normalized(duplicate.number) === identity.number);
+      if (!sameNumber || normalized(duplicate.carrier) !== identity.carrier ||
+          ![...subscriptionContainers(duplicate)].some(container => boxes.has(container))) continue;
+      await tx.oceanTrackingSubscription.update({ where: { id: duplicate.id }, data: {
+        state: 'DUPLICATE', detail: { duplicateOf: canonical.id, shipmentAlias: true },
+      } });
+    }
+    return updated;
+  }
+  const preferredShipmentKey = pushShipmentKey(payload, billId);
+  const shipmentKey = await tx.oceanTrackingSubscription.findUnique({ where: { shipmentKey: preferredShipmentKey } })
+    ? `ocean-push:${createHash('sha256').update(`${billId}:shipment`).digest('hex')}`
+    : preferredShipmentKey;
+  return tx.oceanTrackingSubscription.create({ data: {
+    shipmentKey,
+    type: identity.type,
+    number: identity.number,
+    carrier: identity.carrier,
+    ...data,
+  } });
 }
 
 type LocalRoutePorts = {
@@ -282,13 +384,21 @@ export class OceanTrackingService {
         if (!inserted.count) return;
         const row = await tx.oceanTrackingSubscription.findUnique({ where: { billId: item.id } });
         // Archive-only notices remain unapplied; no worker polls them or fetches detail.
-        if (!detail || !row || row.state !== 'ACTIVE') return;
-        const snapshot = upstreamDuplicate(row) ? { ...detail, importDuplicate: true } : detail;
-        await tx.oceanTrackingSubscription.update({ where: { id: row.id }, data: {
-          detail: jsonInput(snapshot), sourceUpdated: detail.updated,
-        } });
-        await syncOfficialArrivalDates(tx, row, detail);
-        await syncOfficialPorts(tx, row, detail);
+        if (!detail) return;
+        if (row?.state === 'ACTIVE') {
+          const snapshot = upstreamDuplicate(row) ? { ...detail, importDuplicate: true } : detail;
+          await tx.oceanTrackingSubscription.update({ where: { id: row.id }, data: {
+            detail: jsonInput(snapshot), sourceUpdated: detail.updated,
+          } });
+          await syncOfficialArrivalDates(tx, row, detail);
+          await syncOfficialPorts(tx, row, detail);
+          await tx.oceanTrackingNotice.update({ where: { key }, data: { appliedAt: new Date() } });
+          return;
+        }
+        const applied = await applyPushSubscription(tx, jsonRecord(payload), item.id, detail);
+        if (!applied) return;
+        await syncOfficialArrivalDates(tx, applied, detail);
+        await syncOfficialPorts(tx, applied, detail);
         await tx.oceanTrackingNotice.update({ where: { key }, data: { appliedAt: new Date() } });
       });
     }

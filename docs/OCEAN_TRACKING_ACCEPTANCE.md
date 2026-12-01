@@ -20,7 +20,7 @@
 
 ## 发布检查：港口字典和坐标
 
-迁移不会自动导入港口种子。备份、迁移状态检查、字典导入及地图抽查步骤见[部署须知](./OCEAN_TRACKING_DEPLOYMENT.md)。范围和数据来源见[字典规范](./knowledge/05_DICTIONARY.md)。
+迁移不会自动导入港口种子。迁移状态检查、字典导入及地图抽查步骤见[部署须知](./OCEAN_TRACKING_DEPLOYMENT.md)。范围和数据来源见[字典规范](./knowledge/05_DICTIONARY.md)。
 
 ## 真实联调（单独验收）
 

@@ -42,13 +42,13 @@
 - 执行部署前，先核对目标环境和当前发布基线。正式部署配置见 `docker-compose.prod.yml`；实际生产地址、账号和运行环境信息仅存放在受控的运维记录中。
 
 ### 6. 上线部署标准流程 (Deployment Playbook)
-1. **拉取前先备份数据库**：`docker exec globallink-db-prod pg_dump -U logistics -d globallink --format=custom > /tmp/opencode/globallink-before-<ts>.dump`。
-2. **处理本地未提交改动**：本仓库常驻两类本地改动——(a) 方案C（见下）与 (b) 本地生成的 Prisma migration 目录。拉取前 `git stash` 已跟踪改动（未跟踪的 migration 目录会原地保留），拉取后 `git stash pop` 恢复。
+1. **以当前生产数据为准**：生产数据库已恢复并完成部署，现有数据为当前有效数据。常规代码拉取和应用部署不再生成或恢复项目 dump；不得用旧 dump 覆盖当前生产数据。
+2. **处理本地未提交改动**：部署前检查工作区。保留本地 HTTPS 配置、前端依赖调整及本地生成的 Prisma migration；拉取时只暂存必要的已跟踪文件，完成后恢复并核对差异。
 3. **方案C — 跨平台构建修复（必须保留，不提交 git）**：`backend/package.json` 删除顶层 `@embedded-postgres/windows-x64` 依赖（该包声明 `os: win32`，会导致 Linux/Docker 构建 `npm ci` 报 `EBADPLATFORM`）。删除后跑 `npm install --package-lock-only` 同步 `package-lock.json`，并用 `npm ci --dry-run` 校验一致性。`embedded-postgres` 本体保留，其平台变体为 optionalDependencies，Linux 下自动跳过。
-4. **Schema 无迁移必须手动补齐**：拉取的新提交常只改 `schema.prisma` 而**不附带 migration 文件**，直接部署会因数据库缺列在运行时报 Prisma `P2022`（曾导致登录 500）。标准做法：将最新 `schema.prisma` 复制进 backend 容器，用 `npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --script` 生成补齐迁移，**先在临时库（`globallink_migration_test`）演练** `migrate deploy` + `migrate diff --exit-code`（须 `No difference detected`）再上生产。审查生成 SQL，避免 Prisma 默认的“DROP+重建列”丢数据（如枚举转文本应改用 `ALTER COLUMN ... TYPE TEXT USING ...`）。
-5. **重建**：`docker compose -f docker-compose.prod.yml down`（**严禁带 `-v`**，否则删除 pgdata 卷丢数据）后 `up -d --build`。backend 的 `Dockerfile.prod` entrypoint 会自动 `prisma migrate deploy` 应用新迁移。
-6. **验收清单**：5 容器 `running` 且 db/cache/backend `healthy`、`restartCount=0`；`prisma migrate status` 为 up-to-date 且 `migrate diff` 无 drift；前端 `http://127.0.0.1:8080/` 返回 200；管理员登录 `POST /api/auth/login` 返回 200 且角色 ADMIN。
+4. **Schema 迁移核对**：确认新 schema 变更附带 migration，检查已部署库的迁移状态；有迁移时先在隔离库演练 `migrate deploy` 和 `migrate diff --exit-code`，并审查 SQL 确保不会意外丢失数据。不要在生产库盲目补 SQL、重置迁移或用旧备份回滚。
+5. **重建应用服务**：按对应发布说明只重建本次变更的应用服务，例如 `docker compose -f docker-compose.prod.yml up -d --build --no-deps backend customer-portal`。不要为应用发布停止数据库或缓存，不执行 `down -v`。
+6. **验收清单**：检查容器运行状态、后端健康、`prisma migrate status` 为 up-to-date、适用时 `migrate diff` 无 drift，并验证 HTTPS 网站与本次功能入口。
 
 ### 7. 生产运维红线 (Production Red-Lines)
-- **数据库保护**：任何“重启/重新部署”都**严禁**删除 `pgdata` 卷、严禁 `down -v`、严禁强杀 PostgreSQL 进程；迁移一律非破坏性、先临时库演练。
+- **数据库保护**：任何“重启/重新部署”都**严禁**删除 `pgdata` 卷、严禁 `down -v`、严禁强杀 PostgreSQL 进程；不要使用旧 dump 覆盖当前生产数据，涉及数据恢复必须先获得用户明确指示。
 - **Stripe 变量**：`docker-compose.prod.yml` 声明的 `STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PUBLISHABLE_KEY` 当前代码未使用，缺失仅产生 Compose warning，不影响运行，暂无需配置。

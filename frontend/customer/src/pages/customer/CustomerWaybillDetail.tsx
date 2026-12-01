@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { waybillV2Api, type Waybill, type WaybillStatus } from '../../lib/v2-api';
-import { oceanTrackingApi, type CustomerWaybillContainer } from '../../lib/ocean-tracking-api';
+import { oceanTrackingApi, type CustomerWaybillTimeline } from '../../lib/ocean-tracking-api';
 import { copyToClipboard } from '../../lib/clipboard';
 import {
   Package,
@@ -10,6 +10,7 @@ import {
   Clock,
   CheckCircle2,
   AlertCircle,
+  ChevronDown,
   MapPin,
   Tag,
   User,
@@ -20,6 +21,25 @@ import {
   ExternalLink,
   Copy,
   Check,
+  Anchor,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Ban,
+  Box,
+  CircleHelp,
+  ClipboardList,
+  Flag,
+  LockKeyhole,
+  PackageCheck,
+  PackageOpen,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  Ship,
+  TrainFront,
+  Truck,
+  Warehouse,
+  type LucideIcon,
 } from 'lucide-react';
 
 const STATUS_CONFIG: Record<
@@ -44,9 +64,60 @@ const TIMELINE_STEPS = [
   { key: 'DELIVERED', label: '海外签收' },
 ];
 
-type ContainerState =
-  | { readonly kind: 'loading' | 'error' }
-  | { readonly kind: 'loaded'; readonly container: CustomerWaybillContainer | null };
+type TimelineState = { readonly kind: 'idle' | 'loading' | 'error' } | { readonly kind: 'loaded'; readonly timeline: CustomerWaybillTimeline | null };
+
+type TimelineVisual = {
+  readonly icon: LucideIcon;
+  readonly tone: string;
+  readonly label: string;
+};
+
+const TIMELINE_VISUALS: Readonly<Record<string, TimelineVisual>> = {
+  订舱: { icon: ClipboardList, tone: 'text-slate-600 bg-slate-50 border-slate-200', label: '订舱' },
+  提空箱: { icon: Box, tone: 'text-sky-700 bg-sky-50 border-sky-200', label: '提空箱' },
+  装箱: { icon: ArrowDownToLine, tone: 'text-cyan-700 bg-cyan-50 border-cyan-200', label: '装箱' },
+  封箱: { icon: LockKeyhole, tone: 'text-indigo-700 bg-indigo-50 border-indigo-200', label: '封箱' },
+  集港: { icon: Warehouse, tone: 'text-blue-700 bg-blue-50 border-blue-200', label: '集港' },
+  起运港进场: { icon: ArrowDownToLine, tone: 'text-blue-700 bg-blue-50 border-blue-200', label: '起运港进场' },
+  装船: { icon: ArrowDownToLine, tone: 'text-cyan-700 bg-cyan-50 border-cyan-200', label: '装船' },
+  支线装船: { icon: ArrowDownToLine, tone: 'text-cyan-700 bg-cyan-50 border-cyan-200', label: '支线装船' },
+  中转装船: { icon: ArrowDownToLine, tone: 'text-cyan-700 bg-cyan-50 border-cyan-200', label: '中转装船' },
+  支线卸船: { icon: ArrowUpFromLine, tone: 'text-teal-700 bg-teal-50 border-teal-200', label: '支线卸船' },
+  中转卸船: { icon: ArrowUpFromLine, tone: 'text-teal-700 bg-teal-50 border-teal-200', label: '中转卸船' },
+  卸货港卸船: { icon: ArrowUpFromLine, tone: 'text-teal-700 bg-teal-50 border-teal-200', label: '卸货港卸船' },
+  '离港/开航': { icon: Ship, tone: 'text-indigo-700 bg-indigo-50 border-indigo-200', label: '离港/开航' },
+  支线开航: { icon: Ship, tone: 'text-indigo-700 bg-indigo-50 border-indigo-200', label: '支线开航' },
+  中转开航: { icon: Ship, tone: 'text-indigo-700 bg-indigo-50 border-indigo-200', label: '中转开航' },
+  支线抵港: { icon: Anchor, tone: 'text-violet-700 bg-violet-50 border-violet-200', label: '支线抵港' },
+  中转抵港: { icon: Anchor, tone: 'text-violet-700 bg-violet-50 border-violet-200', label: '中转抵港' },
+  抵达卸货港: { icon: Anchor, tone: 'text-violet-700 bg-violet-50 border-violet-200', label: '抵达卸货港' },
+  抵达目的地: { icon: Flag, tone: 'text-emerald-700 bg-emerald-50 border-emerald-200', label: '抵达目的地' },
+  目的地卸箱: { icon: PackageOpen, tone: 'text-emerald-700 bg-emerald-50 border-emerald-200', label: '目的地卸箱' },
+  目的地收货: { icon: PackageCheck, tone: 'text-emerald-700 bg-emerald-50 border-emerald-200', label: '目的地收货' },
+  集装箱拆箱: { icon: PackageOpen, tone: 'text-emerald-700 bg-emerald-50 border-emerald-200', label: '集装箱拆箱' },
+  还空箱: { icon: RotateCcw, tone: 'text-slate-600 bg-slate-50 border-slate-200', label: '还空箱' },
+  查验: { icon: Search, tone: 'text-amber-700 bg-amber-50 border-amber-200', label: '查验' },
+  海关放行: { icon: ShieldCheck, tone: 'text-emerald-700 bg-emerald-50 border-emerald-200', label: '海关放行' },
+  末段海关放行: { icon: ShieldCheck, tone: 'text-emerald-700 bg-emerald-50 border-emerald-200', label: '末段海关放行' },
+  码头放行: { icon: ShieldCheck, tone: 'text-emerald-700 bg-emerald-50 border-emerald-200', label: '码头放行' },
+  码头取消放行: { icon: Ban, tone: 'text-rose-700 bg-rose-50 border-rose-200', label: '码头取消放行' },
+  退关: { icon: Ban, tone: 'text-rose-700 bg-rose-50 border-rose-200', label: '退关' },
+  退载: { icon: Ban, tone: 'text-rose-700 bg-rose-50 border-rose-200', label: '退载' },
+  卡车离开: { icon: Truck, tone: 'text-blue-700 bg-blue-50 border-blue-200', label: '卡车离开' },
+  卡车抵达: { icon: Truck, tone: 'text-blue-700 bg-blue-50 border-blue-200', label: '卡车抵达' },
+  铁运发车: { icon: TrainFront, tone: 'text-blue-700 bg-blue-50 border-blue-200', label: '铁运发车' },
+  铁运到达: { icon: TrainFront, tone: 'text-blue-700 bg-blue-50 border-blue-200', label: '铁运到达' },
+  进口铁运装箱: { icon: TrainFront, tone: 'text-blue-700 bg-blue-50 border-blue-200', label: '进口铁运装箱' },
+  进口铁运发车: { icon: TrainFront, tone: 'text-blue-700 bg-blue-50 border-blue-200', label: '进口铁运发车' },
+  进口铁运到站: { icon: TrainFront, tone: 'text-blue-700 bg-blue-50 border-blue-200', label: '进口铁运到站' },
+  进口铁运卸箱: { icon: TrainFront, tone: 'text-blue-700 bg-blue-50 border-blue-200', label: '进口铁运卸箱' },
+  '货主提柜/货': { icon: Truck, tone: 'text-emerald-700 bg-emerald-50 border-emerald-200', label: '货主提柜/货' },
+  船东放货: { icon: ClipboardList, tone: 'text-emerald-700 bg-emerald-50 border-emerald-200', label: '船东放货' },
+};
+
+function timelineVisual(status: string): TimelineVisual {
+  return TIMELINE_VISUALS[status] ?? { icon: CircleHelp, tone: 'text-slate-500 bg-slate-50 border-slate-200', label: status || '物流更新' };
+}
 
 function isCustomerSession(): boolean {
   try {
@@ -58,49 +129,44 @@ function isCustomerSession(): boolean {
 }
 
 function WaybillContainerUpdate({ id }: { readonly id: string }) {
-  const [state, setState] = useState<ContainerState>({ kind: 'loading' });
+  const [expanded, setExpanded] = useState(false);
+  const [state, setState] = useState<TimelineState>({ kind: 'idle' });
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    if (!expanded || state.kind === 'loaded') return;
     const controller = new AbortController();
-    void oceanTrackingApi.customerWaybillContainer(id, controller.signal).then(
-      container => { if (!controller.signal.aborted) setState({ kind: 'loaded', container }); },
+    void oceanTrackingApi.customerWaybillTimeline(id, controller.signal).then(
+      timeline => { if (!controller.signal.aborted) setState({ kind: 'loaded', timeline }); },
       () => { if (!controller.signal.aborted) setState({ kind: 'error' }); },
     );
     return () => controller.abort();
-  }, [id, attempt]);
-
-  const container = state.kind === 'loaded' ? state.container : null;
-  const latest = container?.latest;
+  }, [id, attempt, expanded, state.kind]);
+  const timeline = state.kind === 'loaded' ? state.timeline : null;
 
   return (
     <section aria-labelledby="waybill-container-update" className="border-t border-gray-100 pt-4">
-      <h2 id="waybill-container-update" className="flex items-center gap-2 text-sm font-bold text-gray-900">
-        <MapPin aria-hidden="true" className="h-4 w-4 text-primary" /> 本柜动态
-      </h2>
-      <div className="mt-2 text-sm text-gray-600" aria-live="polite">
-        {state.kind === 'loading' && <p>正在加载货柜动态…</p>}
-        {state.kind === 'error' && <p>无法加载货柜动态。</p>}
-        {state.kind === 'loaded' && !container && <p>该运单暂未关联海运货柜。</p>}
-        {container && (
-          <>
-            <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 [overflow-wrap:anywhere]">
-              <div><dt className="text-xs text-gray-500">货柜号</dt><dd className="font-mono font-medium text-gray-900">{container.containerNo}</dd></div>
-              {latest && (
-                <>
-                  <div><dt className="text-xs text-gray-500">最新动态</dt><dd className="font-medium text-gray-900">{latest.status}</dd></div>
-                  <div><dt className="text-xs text-gray-500">最近记录地点</dt><dd>{latest.location}</dd></div>
-                  <div>
-                    <dt className="text-xs text-gray-500">{latest.timeKind === 'actual' ? '实际时间' : '记录时间（类型未确认）'}</dt>
-                    <dd><time dateTime={latest.time.replace(' ', 'T')}>{latest.time}</time></dd>
-                  </div>
-                </>
-              )}
-            </dl>
-            {!latest && <p className="mt-2">暂无本柜动态记录。</p>}
-          </>
-        )}
-      </div>
+      <button type="button" aria-expanded={expanded} aria-controls="customer-waybill-timeline" className="flex min-h-11 w-full items-center justify-between text-left text-sm font-bold text-gray-900" onClick={() => setExpanded(value => !value)}>
+        <span>查看货物物流</span><ChevronDown className={`h-4 w-4 transition-transform ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" />
+      </button>
+      {expanded && <div id="customer-waybill-timeline" className="mt-3 text-sm text-gray-600" aria-live="polite">
+        {(state.kind === 'idle' || state.kind === 'loading') && <p>正在加载货物物流…</p>}
+        {state.kind === 'error' && <><p>暂时无法加载货物物流。</p><button type="button" className="mt-2 min-h-11 rounded-lg border border-gray-200 px-3 text-sm font-medium text-primary hover:bg-gray-50" onClick={() => { setState({ kind: 'loading' }); setAttempt(value => value + 1); }}>重新加载</button></>}
+        {state.kind === 'loaded' && !timeline && <p>该运单暂未关联海运货柜。</p>}
+        {timeline && !timeline.events.length && <p>暂无物流动态。</p>}
+        {timeline && timeline.events.length > 0 && <div className="overflow-x-auto pb-2"><ol className="flex min-w-max items-start gap-0">
+          {timeline.events.map((event, index) => {
+            const visual = timelineVisual(event.status);
+            const Icon = visual.icon;
+            const isEstimated = event.timeKind === 'estimated';
+            const timeLabel = isEstimated ? '预计' : event.timeKind === 'actual' ? '实际' : '时间待确认';
+            return <li key={`${event.status}-${event.time}-${index}`} className="flex items-start">
+            <div className="w-36 text-center"><div className={`mx-auto flex h-9 w-9 items-center justify-center rounded-full border ${visual.tone} ${isEstimated ? 'border-dashed opacity-80' : ''}`} aria-label={`${visual.label}，${timeLabel}`}><Icon className="h-5 w-5" aria-hidden="true" /></div><p className="mt-3 font-medium text-gray-900">{visual.label}</p><time className={`mt-1 block font-mono text-xs ${isEstimated ? 'text-gray-400' : 'text-gray-500'}`} dateTime={event.time.replace(' ', 'T')}>{timeLabel} {event.time}</time></div>
+            {index < timeline.events.length - 1 && <div className="mt-4 h-px w-12 bg-slate-200" aria-hidden="true" />}
+          </li>;
+          })}
+        </ol></div>}
+      </div>}
       {state.kind === 'error' && (
         <button type="button" className="mt-2 min-h-11 rounded-lg border border-gray-200 px-3 text-sm font-medium text-primary hover:bg-gray-50"
           onClick={() => { setState({ kind: 'loading' }); setAttempt(value => value + 1); }}>

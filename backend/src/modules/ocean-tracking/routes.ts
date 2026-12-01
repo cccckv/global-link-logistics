@@ -4,7 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import { LocalCarriers } from './local-carriers';
 import { authorize } from '../../lib/auth';
 import { getUserFromRequest } from '../../lib/jwt';
-import { lookupCustomerWaybillContainer } from './customer-lookup';
+import { lookupCustomerWaybillContainer, lookupCustomerWaybillTimeline } from './customer-lookup';
 import { parseImportRows } from './import-service';
 import { buildOceanTrackingImportTemplate, OCEAN_TRACKING_WORKBOOK_MAX_BYTES, OceanTrackingWorkbookError,
   parseOceanTrackingWorkbook } from './import-workbook';
@@ -106,6 +106,15 @@ export async function oceanTrackingRoutes(app: FastifyInstance, options: {
   }, async (request, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     return { data: await lookupCustomerWaybillContainer(service, getUserFromRequest(request).userId, request.params.id) };
+  });
+  app.get<{ Params: { id: string } }>(`${trackingPath}/customer/waybills/:id/timeline`, {
+    preHandler: [app.authenticate, authorize(['USER'])],
+    schema: { params: { type: 'object', required: ['id'], properties: {
+      id: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' },
+    } } },
+  }, async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return { data: await lookupCustomerWaybillTimeline(service, getUserFromRequest(request).userId, request.params.id) };
   });
   app.get<{ Querystring: { number?: string; containerNo?: string; containerId?: string; unlinked?: boolean; page?: number } }>(
     '/api/v2/ocean-tracking/orders', {

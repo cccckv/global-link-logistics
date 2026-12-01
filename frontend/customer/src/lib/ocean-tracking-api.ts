@@ -95,6 +95,10 @@ export type CustomerWaybillContainer = {
   } | null;
 };
 
+export type CustomerWaybillTimeline = {
+  readonly events: readonly { readonly status: string; readonly time: string; readonly timeKind: 'actual' | 'estimated' | 'unknown' }[];
+};
+
 export type OceanTrackingPosition = {
   readonly vessel: string | null;
   readonly lat: number;
@@ -346,6 +350,17 @@ export const oceanTrackingApi = {
     return { containerNo: requiredText(containerNo), latest: {
       status: requiredText(status), location: requiredText(location), time: requiredText(time), timeKind,
     } };
+  },
+  async customerWaybillTimeline(id: string, signal: AbortSignal): Promise<CustomerWaybillTimeline | null> {
+    const { data } = await v2Api.get<unknown>(`/ocean-tracking/customer/waybills/${encodeURIComponent(id)}/timeline`, { signal });
+    const value = object(data).data;
+    if (value === null) return null;
+    const events = array(object(value).events).map(entry => {
+      const { status, time, timeKind } = object(entry);
+      if (timeKind !== 'actual' && timeKind !== 'estimated' && timeKind !== 'unknown') throw new OceanTrackingResponseError();
+      return { status: requiredText(status), time: requiredText(time), timeKind: timeKind as 'actual' | 'estimated' | 'unknown' };
+    });
+    return { events };
   },
   async carriers(signal: AbortSignal): Promise<readonly OceanCarrier[]> {
     const { data } = await v2Api.get<unknown>('/ocean-tracking/carriers', { signal });

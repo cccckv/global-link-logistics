@@ -189,8 +189,13 @@ test('customers only receive their own sea containers and their latest actual lo
     url: `/api/v2/ocean-tracking/customer/waybills/${encodeURIComponent(id)}/container`,
     headers: user ? { authorization: `Bearer ${app.jwt.sign(user)}` } : {},
   });
-  const customer = { userId, userRole: 'USER' };
-  const actual = { label: '已到港', location: '马尼拉', time: '2026-11-20 10:00:00', timeKind: 'actual' };
+  const timeline = (id: string, user?: { readonly userId: string; readonly userRole: string }) => app.inject({
+    url: `/api/v2/ocean-tracking/customer/waybills/${encodeURIComponent(id)}/timeline`,
+    headers: user ? { authorization: `Bearer ${app.jwt.sign(user)}` } : {},
+  });
+    const customer = { userId, userRole: 'USER' };
+    const actual = { code: 'BDAR', label: '已到港', location: '马尼拉', time: '2026-11-20 10:00:00', timeKind: 'actual' };
+    const customerStatus = '抵达卸货港';
   try {
     await db.user.createMany({ data: [
       { id: userId, phone: userId, name: 'QA', passwordHash: 'unused', shippingMarks: [mark] },
@@ -234,7 +239,12 @@ test('customers only receive their own sea containers and their latest actual lo
     const response = await lookup(mine.id, customer);
     assert.equal(response.statusCode, 200);
     assert.equal(response.headers['cache-control'], 'private, no-store');
-    assert.deepEqual(response.json(), { data: { containerNo: own, latest: { status: actual.label, location: actual.location, time: actual.time, timeKind: actual.timeKind } } });
+     assert.deepEqual(response.json(), { data: { containerNo: own, latest: { status: customerStatus, location: actual.location, time: actual.time, timeKind: actual.timeKind } } });
+    const timelineResponse = await timeline(mine.id, customer);
+    assert.equal(timelineResponse.statusCode, 200);
+    assert.equal(timelineResponse.headers['cache-control'], 'private, no-store');
+     assert.deepEqual(timelineResponse.json(), { data: { events: [{ status: customerStatus, time: actual.time, timeKind: actual.timeKind }] } });
+    assert.equal(JSON.stringify(timelineResponse.json()).includes('马尼拉'), false);
   } finally {
     await app.close();
     // Sealed history is immutable; the disposable QA schema owns these fixtures.

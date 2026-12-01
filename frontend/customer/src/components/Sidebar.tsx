@@ -147,7 +147,6 @@ export default function Sidebar() {
               </div>
               <NavItem collapsed={collapsed} active={isActive("/customer/waybills")} to="/customer/waybills" icon={Package} label="运单全景调度与管理" />
               <NavItem collapsed={collapsed} active={isActive("/external-tracking")} to="/external-tracking" icon={Search} label="外部轨迹查询" />
-              <NavItem collapsed={collapsed} active={isActive("/vessel-position")} to="/vessel-position" icon={Ship} label="船舶船讯查询" />
             </>
           ) : (
             <>

@@ -71,7 +71,9 @@ export default function App() {
             path="/vessel-position"
             element={
               <ProtectedRoute>
-                <VesselPosition />
+                <InternalRoute>
+                  <VesselPosition />
+                </InternalRoute>
               </ProtectedRoute>
             }
           />

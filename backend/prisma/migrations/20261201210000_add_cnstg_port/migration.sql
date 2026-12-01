@@ -1,4 +1,4 @@
-INSERT INTO "OceanPort" ("portCode", "portNameEn", "portName", "countryCd", "latitude", "longitude", "coordinateSource")
+INSERT INTO "OceanPort" ("portCode", "portNameEn", "portName", "countryCd", "latitude", "longitude", "coordinateSource", "updatedAt")
 VALUES (
   'CNSTG',
   'GUANGAO PORT,SHANTOU (CN)',
@@ -6,7 +6,8 @@ VALUES (
   'CN',
   23.35,
   116.729,
-  'UN/LOCODE CNSTG / Shantou Guangao port reference; Trackingeyes push name GUANGAO PORT,SHANTOU (CN)'
+  'UN/LOCODE CNSTG / Shantou Guangao port reference; Trackingeyes push name GUANGAO PORT,SHANTOU (CN)',
+  CURRENT_TIMESTAMP
 )
 ON CONFLICT ("portCode") DO UPDATE SET
   "portNameEn" = EXCLUDED."portNameEn",
@@ -14,4 +15,5 @@ ON CONFLICT ("portCode") DO UPDATE SET
   "countryCd" = EXCLUDED."countryCd",
   "latitude" = EXCLUDED."latitude",
   "longitude" = EXCLUDED."longitude",
-  "coordinateSource" = EXCLUDED."coordinateSource";
+  "coordinateSource" = EXCLUDED."coordinateSource",
+  "updatedAt" = CURRENT_TIMESTAMP;
